@@ -22,8 +22,17 @@ fn queue() -> &'static (Mutex<Inbox>, Condvar) {
 }
 pub fn send(kind: i32, data: String) {
     let (lock, signal) = queue();
-    let mut inbox = lock.lock().unwrap();
-    if (kind == 2 || kind == 5) && inbox.rows.iter().any(|(k, _)| *k == kind) {
+    let mut guard = lock.lock().unwrap();
+    let inbox = &mut *guard;
+    if kind == 2 {
+        if let Some((_, existing)) = inbox.rows.iter_mut().find(|(k, _)| *k == 2) {
+            if data == "manual" && existing != "manual" {
+                inbox.bytes = inbox.bytes - existing.len() + data.len();
+                *existing = data;
+            }
+            return;
+        }
+    } else if kind == 5 && inbox.rows.iter().any(|(k, _)| *k == 5) {
         return;
     }
     if data.len() > 8_000_000 || inbox.bytes + data.len() > 8_000_000 || inbox.rows.len() >= 32 {

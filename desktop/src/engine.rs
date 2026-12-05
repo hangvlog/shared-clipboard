@@ -2,13 +2,22 @@ mod auth;
 use crate::endpoints::{endpoint, ws};
 use crate::{
     content::{self, MAX_IMAGE},
-    crypto, legacy, platform as p,
+    crypto, legacy,
+    platform::{self as p, ClipboardRead},
     session::EXPIRED,
     state::State,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
+
+const MAX_CLIPBOARD_RETRIES: u8 = 4;
+const CLIPBOARD_RETRY_DELAY: Duration = Duration::from_millis(400);
+
+fn should_apply_reconnect_item(last_id: &str) -> bool {
+    !last_id.is_empty()
+}
+
 struct Runtime {
     state: State,
     legacy_keys: Vec<String>,
@@ -21,6 +30,9 @@ struct Runtime {
     history_visible: bool,
     renew_after: Instant,
     socket_renewed: bool,
+    capture_retry: Option<Instant>,
+    capture_retries: u8,
+    capture_manual: bool,
 }
 impl Runtime {
     fn restore_legacy_keys(&mut self) -> Result<(), String> {
@@ -84,19 +96,44 @@ impl Runtime {
         }
         Ok(())
     }
-    fn capture(&mut self) -> Result<(), String> {
+    fn capture(&mut self, manual: bool) -> Result<(), String> {
         if self.state.token.is_empty() || self.state.paused {
             return Ok(());
         }
-        let (text, image) = p::clipboard()?;
+        let (text, image) = match p::clipboard()? {
+            ClipboardRead::Ready(text, image) => {
+                self.capture_retry = None;
+                self.capture_retries = 0;
+                self.capture_manual = false;
+                (text, image)
+            }
+            ClipboardRead::Busy => {
+                if self.capture_retries < MAX_CLIPBOARD_RETRIES {
+                    self.capture_retries += 1;
+                    self.capture_manual |= manual;
+                    self.capture_retry = Some(Instant::now() + CLIPBOARD_RETRY_DELAY);
+                    if self.capture_manual {
+                        p::status("剪贴板被其他程序占用，正在重试…");
+                    }
+                    return Ok(());
+                }
+                self.capture_retry = None;
+                self.capture_retries = 0;
+                self.capture_manual = false;
+                return Err("剪贴板持续被其他程序占用，请稍后重试".into());
+            }
+        };
         if text.is_empty() && image.is_empty() {
+            if manual {
+                p::status("当前剪贴板无可同步内容");
+            }
             return Ok(());
         }
         if text.len() > 100000 || image.len() > MAX_IMAGE {
             return Err("内容过大：文本上限 100KB，图片上限 2MiB".into());
         }
         let hash = content::fingerprint(&text, &image);
-        if hash == self.last_hash {
+        if hash == self.last_hash && !manual {
             return Ok(());
         }
         let kind = if image.is_empty() {
@@ -117,8 +154,15 @@ impl Runtime {
         self.state.add(json!({"content":content,"content_type":kind,"device_id":self.state.device,"device_name":if cfg!(target_os="macos"){"Mac"}else{"Windows"},"encrypted":false,"content_hash":content_hash,"image_url":if image_url.is_empty(){Value::Null}else{json!(image_url)}}))?;
         self.last_hash = hash;
         self.flush()?;
+        if !self.connected && Instant::now() >= self.retry {
+            self.reconnect();
+        }
         p::status(if self.connected {
-            "已连接 · 自动同步"
+            if manual {
+                "已同步当前剪贴板"
+            } else {
+                "已连接 · 自动同步"
+            }
         } else {
             "离线 · 已保存在本机等待同步"
         });
@@ -153,7 +197,16 @@ impl Runtime {
             // Fetch only the latest record after reconnect. History stays server-side.
             let rows = self.call("GET", "/clipboard/history?limit=1", &Value::Null)?;
             if let Some(item) = rows.as_array().and_then(|a| a.first()) {
-                self.receive(item.clone())?;
+                if should_apply_reconnect_item(&self.state.last_id) {
+                    self.receive(item.clone())?;
+                } else if let Some(id) = item["id"].as_str().filter(|s| !s.is_empty()) {
+                    // Fresh sign-in: record cursor without overwriting the user's current clipboard.
+                    self.state.last_id = id.into();
+                    let _ = self.state.save();
+                    if self.history_visible {
+                        crate::events::send(5, String::new());
+                    }
+                }
             }
         } else if let Some(event) = packet.strip_prefix("42") {
             let event: Value = serde_json::from_str(event).map_err(|_| "同步消息无效")?;
@@ -180,7 +233,7 @@ impl Runtime {
     fn event(&mut self, kind: i32, data: String) -> Result<(), String> {
         match kind {
             1 => self.sign_in(&data)?,
-            2 => self.capture()?,
+            2 => self.capture(data == "manual")?,
             3 => self.socket(&data)?,
             4 => {
                 if data.parse::<u64>().ok() == Some(self.generation) {
@@ -299,6 +352,9 @@ pub fn run() {
         history_visible: false,
         renew_after: Instant::now(),
         socket_renewed: false,
+        capture_retry: None,
+        capture_retries: 0,
+        capture_manual: false,
     };
     let signed_in = !r.state.token.is_empty();
     p::session(signed_in);
@@ -307,13 +363,17 @@ pub fn run() {
         p::status("请登录同一个账号")
     }
     loop {
-        let sync = if !r.connected && !r.state.token.is_empty() && !r.state.paused {
-            r.retry.saturating_duration_since(Instant::now())
+        let now = Instant::now();
+        let mut sync = if !r.connected && !r.state.token.is_empty() && !r.state.paused {
+            r.retry.saturating_duration_since(now)
         } else if r.connected && !r.state.pending.is_empty() {
             Duration::from_secs(15)
         } else {
             Duration::from_secs(86400)
         };
+        if let Some(retry_at) = r.capture_retry {
+            sync = sync.min(retry_at.saturating_duration_since(now));
+        }
         let wait = r.renewal_wait().map_or(sync, |renewal| renewal.min(sync));
         match crate::events::receive(wait) {
             Some((kind, data)) => {
@@ -334,5 +394,17 @@ pub fn run() {
                 }
             }
         }
+        if let Some(retry_at) = r.capture_retry {
+            if Instant::now() >= retry_at {
+                r.capture_retry = None;
+                let manual = r.capture_manual;
+                if let Err(e) = r.capture(manual) {
+                    r.failure(e);
+                }
+            }
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

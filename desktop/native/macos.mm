@@ -91,7 +91,7 @@ static BOOL systemQuit(){
  [NSApp activateIgnoringOtherApps:YES];if([alert runModal]==NSAlertFirstButtonReturn)sc_event(11,field.stringValue.UTF8String);
 }
 -(void)showHistory{[mainWindow open];}
--(void)sync{sc_event(2,"");}
+-(void)sync{sc_event(2,"manual");}
 -(void)pause{sc_event(7,"");}
 -(void)logout{sc_event(8,"");mainWindow.loggedIn=NO;[mainWindow clear];}
 // Only the menu-bar "退出" ends the app; Dock Quit and ⌘Q keep it syncing in the menu bar.

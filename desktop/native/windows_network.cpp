@@ -6,11 +6,17 @@
 #include <vector>
 #include <thread>
 #include <mutex>
+#include <memory>
 #include <fstream>
 #include <atomic>
 #include "bridge.h"
+struct SocketHandle {
+ HINTERNET session=nullptr,connection=nullptr,socket=nullptr;
+ SocketHandle(HINTERNET s,HINTERNET c,HINTERNET ws):session(s),connection(c),socket(ws){}
+ ~SocketHandle(){if(socket)WinHttpCloseHandle(socket);if(connection)WinHttpCloseHandle(connection);if(session)WinHttpCloseHandle(session);}
+};
 static std::mutex socketMutex;
-static HINTERNET socketHandle=nullptr;
+static std::shared_ptr<SocketHandle> socketHandle;
 static std::atomic<unsigned long long> currentGeneration{0};
 static std::wstring wide(const char *s){int n=MultiByteToWideChar(CP_UTF8,0,s,-1,nullptr,0);std::wstring v(n,L'\0');MultiByteToWideChar(CP_UTF8,0,s,-1,v.data(),n);v.pop_back();return v;}
 static char *copy(const std::string &s){auto *p=(char*)malloc(s.size()+1);memcpy(p,s.c_str(),s.size()+1);return p;}
@@ -18,13 +24,14 @@ extern "C" void native_free(void *p){free(p);}
 struct Request {
  HINTERNET session=nullptr,connection=nullptr,request=nullptr;
  ~Request(){if(request)WinHttpCloseHandle(request);if(connection)WinHttpCloseHandle(connection);if(session)WinHttpCloseHandle(session);}
- bool open(const char *method,const char *url,bool websocket){
+ bool open(const char *method,const char *url,bool websocket,bool direct){
   std::wstring target=wide(url);if(target.rfind(L"wss:",0)==0)target.replace(0,3,L"https");else if(target.rfind(L"ws:",0)==0)target.replace(0,2,L"http");
   URL_COMPONENTS parts={sizeof(parts)};parts.dwHostNameLength=parts.dwUrlPathLength=parts.dwExtraInfoLength=(DWORD)-1;
   if(!WinHttpCrackUrl(target.c_str(),0,0,&parts))return false;
   std::wstring host(parts.lpszHostName,parts.dwHostNameLength),path(parts.lpszUrlPath,parts.dwUrlPathLength);
   if(parts.dwExtraInfoLength)path.append(parts.lpszExtraInfo,parts.dwExtraInfoLength);
-  session=WinHttpOpen(L"SharedClipboard/1.1",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);if(!session)return false;
+  DWORD access=direct?WINHTTP_ACCESS_TYPE_NO_PROXY:WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+  session=WinHttpOpen(L"SharedClipboard/1.1",access,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);if(!session)return false;
   WinHttpSetTimeouts(session,10000,10000,15000,websocket?60000:15000);
   connection=WinHttpConnect(session,host.c_str(),parts.nPort,0);if(!connection)return false;
   request=WinHttpOpenRequest(connection,wide(method).c_str(),path.c_str(),nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,parts.nScheme==INTERNET_SCHEME_HTTPS?WINHTTP_FLAG_SECURE:0);
@@ -33,40 +40,74 @@ struct Request {
   return true;
  }
 };
-extern "C" char *native_request(const char *method,const char *url,const char *token,const char *body,int *status){
- *status=0;Request req;if(!req.open(method,url,false))return copy("");
+static bool runRequest(const char *method,const char *url,const char *token,const char *body,bool direct,int *status,std::string &output){
+ Request req;if(!req.open(method,url,false,direct))return false;
  std::wstring headers=L"Content-Type: application/json\r\n";if(*token)headers+=L"Authorization: Bearer "+wide(token)+L"\r\n";
- DWORD size=(DWORD)strlen(body);if(!WinHttpSendRequest(req.request,headers.c_str(),(DWORD)-1,(void*)body,size,size,0)||!WinHttpReceiveResponse(req.request,nullptr))return copy("");
+ DWORD size=(DWORD)strlen(body);
+ if(!WinHttpSendRequest(req.request,headers.c_str(),(DWORD)-1,(void*)body,size,size,0)||!WinHttpReceiveResponse(req.request,nullptr))return false;
  DWORD code=0,len=sizeof(code);WinHttpQueryHeaders(req.request,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&code,&len,WINHTTP_NO_HEADER_INDEX);
- std::string output;char buffer[16384];DWORD read=0;
- while(WinHttpReadData(req.request,buffer,sizeof(buffer),&read)&&read){if(output.size()+read>12*1024*1024)return copy("");output.append(buffer,read);}
- *status=(int)code;return copy(output);
+ output.clear();char buffer[16384];DWORD read=0;
+ while(WinHttpReadData(req.request,buffer,sizeof(buffer),&read)&&read){if(output.size()+read>12*1024*1024){output.clear();return true;}output.append(buffer,read);}
+ *status=(int)code;return true;
+}
+extern "C" char *native_request(const char *method,const char *url,const char *token,const char *body,int *status){
+ *status=0;std::string output;
+ // Fall back to direct connection when a stale system proxy (e.g. unstarted local proxy) refuses connections.
+ if(!runRequest(method,url,token,body,false,status,output)){
+  runRequest(method,url,token,body,true,status,output);
+ }
+ return copy(output);
 }
 // Escape protocol text into a JSON envelope without inspecting clipboard contents.
 static std::string escaped(const std::string &s){std::string out="\"";for(unsigned char c:s){if(c=='"'||c=='\\'){out+='\\';out+=c;}else if(c<32){char b[7];sprintf_s(b,"\\u%04x",c);out+=b;}else out+=c;}return out+'"';}
-extern "C" void native_ws_close(){++currentGeneration;std::lock_guard<std::mutex> lock(socketMutex);if(socketHandle){WinHttpWebSocketShutdown(socketHandle,WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS,nullptr,0);socketHandle=nullptr;}}
+extern "C" void native_ws_close(){
+ ++currentGeneration;
+ std::shared_ptr<SocketHandle> active;
+ {std::lock_guard<std::mutex> lock(socketMutex);active=std::move(socketHandle);}
+ if(active)WinHttpWebSocketShutdown(active->socket,WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS,nullptr,0);
+}
+static std::shared_ptr<SocketHandle> connectWebSocket(const std::string &target,bool direct){
+ Request req;
+ if(!req.open("GET",target.c_str(),true,direct))return nullptr;
+ if(!WinHttpSendRequest(req.request,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0)||!WinHttpReceiveResponse(req.request,nullptr))return nullptr;
+ HINTERNET ws=WinHttpWebSocketCompleteUpgrade(req.request,0);
+ if(!ws)return nullptr;
+ WinHttpCloseHandle(req.request);req.request=nullptr;
+ auto holder=std::make_shared<SocketHandle>(req.session,req.connection,ws);
+ req.session=nullptr;req.connection=nullptr;
+ return holder;
+}
 extern "C" void native_ws_open(const char *url,unsigned long long generation){
  currentGeneration=generation;std::string target=url;
  std::thread([target,generation]{
-  Request req;HINTERNET socket=nullptr;
-  if(req.open("GET",target.c_str(),true)&&WinHttpSendRequest(req.request,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0)&&WinHttpReceiveResponse(req.request,nullptr))socket=WinHttpWebSocketCompleteUpgrade(req.request,0);
-  if(!socket){fprintf(stderr,"WebSocket upgrade failed: %lu\n",GetLastError());}
-  if(socket){
-   WinHttpCloseHandle(req.request);req.request=nullptr;
-   {std::lock_guard<std::mutex> lock(socketMutex);if(currentGeneration!=generation){WinHttpCloseHandle(socket);return;}socketHandle=socket;}
+  auto holder=connectWebSocket(target,false);
+  if(!holder)holder=connectWebSocket(target,true);
+  if(!holder){fprintf(stderr,"WebSocket upgrade failed: %lu\n",GetLastError());}
+  if(holder){
+   {std::lock_guard<std::mutex> lock(socketMutex);if(currentGeneration!=generation)return;socketHandle=holder;}
    char buffer[16384];std::string packet;DWORD read;WINHTTP_WEB_SOCKET_BUFFER_TYPE type;
-   while(currentGeneration==generation&&WinHttpWebSocketReceive(socket,buffer,sizeof(buffer),&read,&type)==NO_ERROR){
+   while(currentGeneration==generation&&WinHttpWebSocketReceive(holder->socket,buffer,sizeof(buffer),&read,&type)==NO_ERROR){
     if(type==WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE)break;
     if(packet.size()+read>6*1024*1024)break;packet.append(buffer,read);
     if(type==WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE){std::string event="{\"generation\":"+std::to_string(generation)+",\"text\":"+escaped(packet)+"}";sc_event(3,event.c_str());packet.clear();}
    }
-   {std::lock_guard<std::mutex> lock(socketMutex);if(socketHandle==socket)socketHandle=nullptr;}
-   WinHttpCloseHandle(socket);
+   {std::lock_guard<std::mutex> lock(socketMutex);if(socketHandle==holder)socketHandle.reset();}
   }
   std::string id=std::to_string(generation);sc_event(4,id.c_str());
  }).detach();
 }
-extern "C" void native_ws_send(const char *text){std::lock_guard<std::mutex> lock(socketMutex);if(socketHandle)WinHttpWebSocketSend(socketHandle,WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,(void*)text,(DWORD)strlen(text));}
+extern "C" void native_ws_send(const char *text){
+ std::shared_ptr<SocketHandle> active;
+ unsigned long long gen=0;
+ {std::lock_guard<std::mutex> lock(socketMutex);active=socketHandle;gen=currentGeneration.load();}
+ if(!active)return;
+ DWORD err=WinHttpWebSocketSend(active->socket,WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,(void*)text,(DWORD)strlen(text));
+ if(err!=NO_ERROR){
+  {std::lock_guard<std::mutex> lock(socketMutex);if(socketHandle==active)socketHandle.reset();}
+  WinHttpWebSocketShutdown(active->socket,WINHTTP_WEB_SOCKET_ENDPOINT_TERMINATED_CLOSE_STATUS,nullptr,0);
+  std::string id=std::to_string(gen);sc_event(4,id.c_str());
+ }
+}
 static std::wstring secretPath(){PWSTR dir=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&dir)))return L"";std::wstring path=dir;CoTaskMemFree(dir);path+=L"\\SharedClipboard";CreateDirectoryW(path.c_str(),nullptr);return path+L"\\session.dat";}
 extern "C" char *native_secret_load(){
  auto path=secretPath();std::ifstream file(path,std::ios::binary);std::vector<char> bytes((std::istreambuf_iterator<char>(file)),{});

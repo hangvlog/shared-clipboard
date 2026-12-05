@@ -102,11 +102,25 @@ pub fn save(text: &str) -> Result<(), String> {
         Err("系统安全存储不可用".into())
     }
 }
-pub fn clipboard() -> Result<(String, Vec<u8>), String> {
+pub enum ClipboardRead {
+    Ready(String, Vec<u8>),
+    Busy,
+}
+
+const CLIPBOARD_BUSY: usize = usize::MAX - 1;
+
+pub fn clipboard() -> Result<ClipboardRead, String> {
     unsafe {
-        let text = take(native_clipboard_text());
+        let raw_text = native_clipboard_text();
+        if raw_text.is_null() {
+            return Ok(ClipboardRead::Busy);
+        }
+        let text = take(raw_text);
         let mut len = 0;
         let p = native_clipboard_png(&mut len);
+        if len == CLIPBOARD_BUSY {
+            return Ok(ClipboardRead::Busy);
+        }
         if len == usize::MAX {
             return Err("图片过大或格式不支持".into());
         }
@@ -117,7 +131,7 @@ pub fn clipboard() -> Result<(String, Vec<u8>), String> {
             native_free(p.cast());
             b
         };
-        Ok((text, image))
+        Ok(ClipboardRead::Ready(text, image))
     }
 }
 pub fn write(text: &str, image: &[u8]) -> Result<(), String> {

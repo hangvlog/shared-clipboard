@@ -135,3 +135,14 @@ $password | & "D:\Office_Software\SharedClipboard\shared-clipboard.exe" login 15
 
 - macOS：Dock 中的“退出”与应用菜单 ⌘Q 只关闭窗口，程序继续在右上角菜单栏同步；后台时隐藏 Dock 图标，重新打开主窗口时恢复。只有菜单栏图标里的“退出”才彻底结束。注销、重启、关机照常退出，不会被拦截。开机自启直接以菜单栏模式运行。
 - Windows：关闭主窗口（含任务栏“关闭窗口”、Alt+F4）只隐藏到托盘；只有托盘菜单“退出程序”才彻底结束。
+
+## 桌面 1.1.16 Windows 图标与复制同步修复
+
+- Windows 应用图标与版本元数据：由 `desktop/scripts/render-windows-icon.swift` 从同一向量设计生成多分辨率 `desktop/assets/app.ico`（16–256px），通过 `desktop/native/windows.rc` 与 `build.rs` 嵌入 `shared-clipboard.exe`；主窗口、对话框、任务栏、托盘（含 Explorer 重启后的 `TaskbarCreated` 恢复）与 NSIS 安装/卸载/开始菜单快捷方式统一加载内嵌图标并刷新图标缓存。
+- Windows 复制同步可靠性：
+  - `OpenClipboard` 读写增加短退避重试（20 次 × 20ms），仍被占锁时向引擎返回 `Busy` 并有限次重试，避免与 uTools / 远程桌面 / 系统剪贴板历史争锁导致静默漏同步。
+  - `WM_CLIPBOARDUPDATE` 使用 80ms 一次性防抖定时器合并多步写入（空闲无轮询），并在系统唤醒、解锁/远控会话切换、窗口激活时校验 `AddClipboardFormatListener` 与序列号。
+  - 图片读取补充 `CF_DIB` 回退并允许含 `CF_HDROP` 的聊天图片格式同步（仍不读取磁盘文件），GDI+ 改为进程内单次初始化。
+  - WinHTTP 在系统代理不可达（如开机时尚未启动本机代理）时自动回退直连，发送 WebSocket 失败立即触发重连。
+  - 手动点击“同步当前剪贴板”强制上传并给出状态反馈；首次登录连接后仅记录云端游标，不再用旧云端记录覆盖本机当前剪贴板。
+

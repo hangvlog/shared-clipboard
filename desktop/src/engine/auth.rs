@@ -68,6 +68,9 @@ impl Runtime {
         crate::events::discard_clipboard();
         self.last_hash.clear();
         self.history.clear();
+        self.capture_retry = None;
+        self.capture_retries = 0;
+        self.capture_manual = false;
         self.renew_after = Instant::now();
         p::session(true);
         self.reconnect();
@@ -83,6 +86,9 @@ impl Runtime {
         self.legacy_keys.clear();
         self.last_hash.clear();
         self.history.clear();
+        self.capture_retry = None;
+        self.capture_retries = 0;
+        self.capture_manual = false;
         p::session(false);
         p::status("未登录");
         Ok(())
