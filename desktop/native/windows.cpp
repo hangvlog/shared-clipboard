@@ -47,7 +47,7 @@ static void showMain(){ShowWindow(mainWindow,IsIconic(mainWindow)?SW_RESTORE:SW_
 static LRESULT CALLBACK DialogProc(HWND window,UINT message,WPARAM w,LPARAM l){
  if(message==WM_COMMAND){int id=LOWORD(w);
   if(id==20){auto user=value(userField),password=value(passwordField);if(user.empty()||password.empty()){MessageBoxW(window,L"请填写账号和登录密码。",L"登录",MB_OK);return 0;}ui::status(L"正在登录…");sc_login(user.c_str(),password.c_str(),"");DestroyWindow(window);return 0;}
-  if(id==22){auto key=value(keyField);sc_event(11,key.c_str());DestroyWindow(window);return 0;}
+  if(id==22){auto key=value(keyField);ui::invalidateDetail();sc_event(11,key.c_str());DestroyWindow(window);return 0;}
  }
  if(message==WM_CTLCOLORSTATIC||message==WM_CTLCOLOREDIT)return (LRESULT)ui::color((HDC)w);
  if(message==WM_CLOSE){DestroyWindow(window);return 0;}
@@ -93,6 +93,7 @@ static LRESULT CALLBACK WndProc(HWND window,UINT message,WPARAM w,LPARAM l){
  if(message==WM_COMMAND){int id=LOWORD(w);
   if(id==ui::Refresh)loadHistory();if(id==ui::Sync){if(loggedIn)sc_event(2,"manual");else login();}if(id==ui::Login)login();if(id==ui::More)menu();
   if(id==ui::History&&HIWORD(w)==LBN_SELCHANGE)ui::select();
+  if(id==ui::CopySelection)ui::copySelection();
   if(id==ui::Copy||(id==ui::History&&HIWORD(w)==LBN_DBLCLK)){auto id=ui::selection();if(!id.empty())sc_event(6,id.c_str());}
   return 0;
  }

@@ -46,6 +46,7 @@ void main() {
       ),
     );
     expect(tester.takeException(), isNull);
+    expect(find.byType(SelectionArea), findsOneWidget);
     await tester.tap(find.byTooltip('查看完整内容'));
     await tester.pumpAndSettle();
     expect(find.byType(SelectableText), findsOneWidget);

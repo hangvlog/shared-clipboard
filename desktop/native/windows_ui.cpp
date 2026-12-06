@@ -10,18 +10,55 @@ namespace ui {
 HWND list,detail,empty;
 HFONT font,titleFont,smallFont;
 std::vector<std::wstring> rows;
-static HWND parent,refresh,sync,login,copy,more,picture;
+static HWND parent,refresh,sync,login,copy,copySel,more,picture;
 static HBRUSH white=nullptr;
 static std::wstring displayedState=L"正在连接";
 static std::wstring state=L"正在连接";
 static std::string selectedId;
+static std::string displayedId;
+static bool detailLoaded=false;
 static std::vector<std::string> ids;
 static std::unique_ptr<Gdiplus::Bitmap> bitmap;
 static IStream* imageStream=nullptr;
 static ULONG_PTR gdiToken;
 std::wstring wide(const char* text){int n=MultiByteToWideChar(CP_UTF8,0,text,-1,nullptr,0);std::wstring out(n,L'\0');MultiByteToWideChar(CP_UTF8,0,text,-1,out.data(),n);out.pop_back();return out;}
+static std::wstring normalizeLineEndings(const std::wstring& value){
+ std::wstring out;out.reserve(value.size());
+ for(size_t i=0;i<value.size();++i){
+  wchar_t ch=value[i];
+  if(ch==L'\r'){out+=L"\r\n";if(i+1<value.size()&&value[i+1]==L'\n')++i;}
+  else if(ch==L'\n')out+=L"\r\n";
+  else out.push_back(ch);
+ }
+ return out;
+}
+static void updateSelectionButton(){
+ DWORD start=0,end=0;
+ if(detail)SendMessageW(detail,EM_GETSEL,(WPARAM)&start,(LPARAM)&end);
+ bool hasSel=detailLoaded&&start!=end;
+ if(copySel){
+  bool visible=(GetWindowLongPtrW(copySel,GWL_STYLE)&WS_VISIBLE)!=0;
+  if(visible!=hasSel)ShowWindow(copySel,hasSel?SW_SHOW:SW_HIDE);
+  EnableWindow(copySel,hasSel?TRUE:FALSE);
+ }
+}
+static bool needsDetailRepaint(HWND w,UINT msg,WPARAM wp){
+ switch(msg){
+  case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_LBUTTONDBLCLK:case WM_RBUTTONUP:case WM_CAPTURECHANGED:
+  case WM_KEYDOWN:case WM_KEYUP:case WM_SETFOCUS:case WM_KILLFOCUS:
+  case WM_VSCROLL:case WM_HSCROLL:case WM_MOUSEWHEEL:
+  case EM_SETSEL:case EM_SCROLL:case EM_LINESCROLL:case EM_SCROLLCARET:case WM_SETTEXT:
+   return true;
+  case WM_MOUSEMOVE:
+   return (wp&MK_LBUTTON)!=0||GetCapture()==w;
+  case WM_TIMER:
+   return GetCapture()==w;
+  default:
+   return false;
+ }
+}
 // Standard GDI controls do not preserve alpha on an extended DWM frame.
-// Composite them into an explicitly opaque buffer so text never becomes glass.
+// Composite them into an explicitly opaque buffer so text and selections never become glass.
 static LRESULT CALLBACK OpaqueControl(HWND w,UINT msg,WPARAM wp,LPARAM lp){
  auto original=(WNDPROC)GetPropW(w,L"Clipboard.OriginalProc");
  if(msg==WM_PAINT){
@@ -31,8 +68,17 @@ static LRESULT CALLBACK OpaqueControl(HWND w,UINT msg,WPARAM wp,LPARAM lp){
   else CallWindowProcW(original,w,WM_PRINTCLIENT,(WPARAM)target,PRF_CLIENT);
   EndPaint(w,&ps);return 0;
  }
+ if(w==detail){
+  if(msg==WM_KEYDOWN&&(GetKeyState(VK_CONTROL)&0x8000)&&!(GetKeyState(VK_MENU)&0x8000)){
+   if(wp=='A'){SendMessageW(w,EM_SETSEL,0,-1);InvalidateRect(w,nullptr,FALSE);UpdateWindow(w);updateSelectionButton();return 0;}
+   if(wp=='C'){copySelection();return 0;}
+  }
+  if(msg==WM_CHAR&&(wp==1||wp==3))return 0;
+ }
  if(msg==WM_SIZE){wchar_t cls[32];GetClassNameW(w,cls,32);if(wcscmp(cls,L"Button")==0){RECT r;GetClientRect(w,&r);SetWindowRgn(w,CreateRoundRectRgn(0,0,r.right+1,r.bottom+1,20,20),TRUE);}}
- auto result=CallWindowProcW(original,w,msg,wp,lp);if(msg==WM_NCDESTROY)RemovePropW(w,L"Clipboard.OriginalProc");return result;
+ auto result=CallWindowProcW(original,w,msg,wp,lp);
+ if(w==detail&&needsDetailRepaint(w,msg,wp)){InvalidateRect(w,nullptr,FALSE);UpdateWindow(w);updateSelectionButton();}
+ if(msg==WM_NCDESTROY)RemovePropW(w,L"Clipboard.OriginalProc");return result;
 }
 static HWND control(const wchar_t* cls,const wchar_t* text,DWORD style,int id){
  HWND w=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|style,0,0,1,1,parent,(HMENU)(INT_PTR)id,GetModuleHandleW(nullptr),nullptr);
@@ -57,9 +103,10 @@ void create(HWND window){
  sync=control(L"BUTTON",L"同步当前剪贴板",BS_OWNERDRAW|WS_TABSTOP,Sync);
  login=control(L"BUTTON",L"账号",BS_OWNERDRAW|WS_TABSTOP,Login);
  more=control(L"BUTTON",L"更多",BS_OWNERDRAW|WS_TABSTOP,More);
+ copySel=control(L"BUTTON",L"复制选中",BS_OWNERDRAW|WS_TABSTOP,CopySelection);ShowWindow(copySel,SW_HIDE);EnableWindow(copySel,FALSE);
  copy=control(L"BUTTON",L"复制内容",BS_OWNERDRAW|WS_TABSTOP,Copy);EnableWindow(copy,FALSE);
  list=control(L"LISTBOX",L"历史记录",WS_VSCROLL|WS_TABSTOP|LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS|LBS_NOINTEGRALHEIGHT,History);SendMessageW(list,LB_SETITEMHEIGHT,0,84);
- detail=control(L"EDIT",L"选择左侧记录，查看完整内容。",WS_VSCROLL|WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,107);
+ detail=control(L"EDIT",L"选择左侧记录，查看完整内容。",WS_VSCROLL|WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|ES_NOHIDESEL,107);SendMessageW(detail,EM_SETLIMITTEXT,0,0);
  empty=control(L"STATIC",L"暂无记录\n\n登录同一账号后，在任一设备复制内容。",SS_CENTER,108);
  Gdiplus::GdiplusStartupInput input;Gdiplus::GdiplusStartup(&gdiToken,&input,nullptr);
  WNDCLASSW cls={};cls.lpfnWndProc=PictureProc;cls.hInstance=GetModuleHandleW(nullptr);cls.lpszClassName=L"SharedClipboardPreview";RegisterClassW(&cls);
@@ -68,7 +115,7 @@ void create(HWND window){
 void layout(HWND window){
  RECT r;GetClientRect(window,&r);int width=r.right,height=r.bottom;int left=(std::max)(290,(std::min)(360,width*2/5));int right=left+44;
  MoveWindow(sync,width-362,30,156,38,TRUE);MoveWindow(refresh,width-194,30,72,38,TRUE);MoveWindow(login,width-110,30,72,38,TRUE);
- MoveWindow(more,width-110,height-53,72,32,TRUE);MoveWindow(copy,width-184,121,132,34,TRUE);
+ MoveWindow(more,width-110,height-53,72,32,TRUE);MoveWindow(copySel,width-300,121,104,34,TRUE);MoveWindow(copy,width-184,121,132,34,TRUE);
  MoveWindow(list,36,168,left-24,height-264,TRUE);MoveWindow(empty,44,230,left-40,120,TRUE);
  int paneWidth=width-right-24,paneHeight=height-274;
  bool hasImage=bitmap!=nullptr;
@@ -98,9 +145,9 @@ void render(HWND window,HDC dc){
   style::label(g,displayedState.c_str(),{30,61,r.right-390,86},smallFont,c.muted);
   style::label(g,L"最近记录",{42,120,left-36,156},font,c.text);
   auto count=std::to_wstring(rows.size());style::label(g,count.c_str(),{left-40,120,left+6,156},smallFont,c.muted,true);
-  style::label(g,L"内容预览",{left+66,120,r.right-200,156},font,c.text);
+  style::label(g,L"内容预览",{left+66,120,r.right-312,156},font,c.text);
   Gdiplus::Pen divider(style::color(c.border),1);g.DrawLine(&divider,left+68,166,r.right-48,166);
-  style::label(g,L"双击记录即可复制 · 关闭窗口后继续同步",{30,r.bottom-55,r.right-150,r.bottom-20},smallFont,c.muted);
+  style::label(g,L"可在右侧选中部分文字按 Ctrl+C 复制 · 双击左侧记录复制全部",{30,r.bottom-55,r.right-150,r.bottom-20},smallFont,c.muted);
  }
  BitBlt(dc,0,0,r.right,r.bottom,memory,0,0,SRCCOPY);SelectObject(memory,previous);DeleteDC(memory);DeleteObject(buffer);
 }
@@ -118,7 +165,7 @@ void draw(const DRAWITEMSTRUCT* i){
  }else{
   bool primary=i->CtlID==Sync||i->CtlID==Copy,disabled=(i->itemState&ODS_DISABLED)!=0,pressed=(i->itemState&ODS_SELECTED)!=0;
   // Paint the button corners in the surrounding surface; the system backdrop remains in the canvas.
-  HBRUSH bg=CreateSolidBrush(i->CtlID==Copy?c.surface:c.background);FillRect(i->hDC,&i->rcItem,bg);DeleteObject(bg);
+  HBRUSH bg=CreateSolidBrush((i->CtlID==Copy||i->CtlID==CopySelection)?c.surface:c.background);FillRect(i->hDC,&i->rcItem,bg);DeleteObject(bg);
   COLORREF fill=disabled?c.border:primary?c.accent:c.surface;
   RECT box=i->rcItem;if(pressed)OffsetRect(&box,0,1);
   style::rounded(g,box,10,style::color(fill),style::color(primary?fill:c.border));
@@ -127,25 +174,37 @@ void draw(const DRAWITEMSTRUCT* i){
  }
 }
 void status(const std::wstring& value){state=value;displayedState=value;InvalidateRect(parent,nullptr,FALSE);}
-void loadHistory(){displayedState=L"正在读取历史记录…";InvalidateRect(parent,nullptr,FALSE);sc_event(5,"");}
+void invalidateDetail(){displayedId.clear();detailLoaded=false;updateSelectionButton();}
+void copySelection(){
+ DWORD start=0,end=0;
+ if(detail)SendMessageW(detail,EM_GETSEL,(WPARAM)&start,(LPARAM)&end);
+ if(start!=end){
+  SendMessageW(detail,WM_COPY,0,0);
+  displayedState=L"已复制选中内容";
+  InvalidateRect(parent,nullptr,FALSE);
+ }
+}
+void loadHistory(){invalidateDetail();displayedState=L"正在读取历史记录…";InvalidateRect(parent,nullptr,FALSE);sc_event(5,"");}
 void begin(){
  int index=(int)SendMessageW(list,LB_GETCURSEL,0,0);selectedId=index>=0&&index<(int)ids.size()?ids[index]:"";
- rows.clear();ids.clear();SendMessageW(list,LB_RESETCONTENT,0,0);EnableWindow(copy,FALSE);
+ rows.clear();ids.clear();SendMessageW(list,LB_RESETCONTENT,0,0);if(!detailLoaded||displayedId.empty())EnableWindow(copy,FALSE);
 }
 void add(const std::string& id,const std::wstring& row){ids.push_back(id);rows.push_back(row);SendMessageW(list,LB_ADDSTRING,0,(LPARAM)row.c_str());}
 void end(){
  ShowWindow(empty,rows.empty()?SW_SHOW:SW_HIDE);status(state);
- if(rows.empty()){SetWindowTextW(detail,L"暂无记录。点击“账号”登录，或同步当前剪贴板。");resetImage();layout(parent);return;}
- auto found=std::find(ids.begin(),ids.end(),selectedId);int index=found==ids.end()?0:(int)(found-ids.begin());SendMessageW(list,LB_SETCURSEL,index,0);select();
+ if(rows.empty()){invalidateDetail();EnableWindow(copy,FALSE);SetWindowTextW(detail,L"暂无记录。点击“账号”登录，或同步当前剪贴板。");resetImage();layout(parent);return;}
+ auto found=std::find(ids.begin(),ids.end(),selectedId);int index=found==ids.end()?0:(int)(found-ids.begin());SendMessageW(list,LB_SETCURSEL,index,0);
+ if(detailLoaded&&!displayedId.empty()&&ids[index]==displayedId){EnableWindow(copy,TRUE);updateSelectionButton();return;}
+ select();
 }
-void clear(){begin();rows.clear();SetWindowTextW(detail,L"选择左侧记录，查看完整内容。");resetImage();layout(parent);ShowWindow(empty,SW_SHOW);}
-void select(){int index=(int)SendMessageW(list,LB_GETCURSEL,0,0);if(index<0)return;EnableWindow(copy,FALSE);resetImage();SetWindowTextW(detail,L"正在读取内容…");layout(parent);sc_event(12,ids[index].c_str());}
+void clear(){invalidateDetail();begin();rows.clear();SetWindowTextW(detail,L"选择左侧记录，查看完整内容。");resetImage();layout(parent);ShowWindow(empty,SW_SHOW);}
+void select(){int index=(int)SendMessageW(list,LB_GETCURSEL,0,0);if(index<0)return;invalidateDetail();EnableWindow(copy,FALSE);resetImage();SetWindowTextW(detail,L"正在读取内容…");layout(parent);sc_event(12,ids[index].c_str());}
 std::string selection(){int i=(int)SendMessageW(list,LB_GETCURSEL,0,0);return i>=0&&i<(int)ids.size()?ids[i]:"";}
 void showDetail(const std::string& id,const std::wstring& value,const std::vector<unsigned char>& bytes,bool success){
  if(id!=selection())return;
- resetImage();SetWindowTextW(detail,value.c_str());
+ resetImage();auto normalized=normalizeLineEndings(value);SetWindowTextW(detail,normalized.c_str());SendMessageW(detail,EM_SETSEL,0,0);SendMessageW(detail,EM_SCROLLCARET,0,0);
  if(!bytes.empty()){HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,bytes.size());void* buffer=GlobalLock(mem);if(buffer){memcpy(buffer,bytes.data(),bytes.size());GlobalUnlock(mem);if(SUCCEEDED(CreateStreamOnHGlobal(mem,TRUE,&imageStream))){bitmap.reset(Gdiplus::Bitmap::FromStream(imageStream));if(bitmap->GetLastStatus()!=Gdiplus::Ok)resetImage();}else GlobalFree(mem);}else GlobalFree(mem);}
- EnableWindow(copy,success&&!selection().empty());layout(parent);
+ displayedId=id;detailLoaded=success;EnableWindow(copy,success&&!selection().empty());updateSelectionButton();layout(parent);
 }
 HBRUSH color(HDC dc){SetTextColor(dc,style::colors().text);SetBkColor(dc,style::colors().surface);return white;}
 void destroy(){resetImage();if(gdiToken)Gdiplus::GdiplusShutdown(gdiToken);DeleteObject(font);DeleteObject(titleFont);DeleteObject(smallFont);DeleteObject(white);BufferedPaintUnInit();}

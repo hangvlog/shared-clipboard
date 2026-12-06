@@ -117,7 +117,15 @@ class _ClipboardDetailState extends State<_ClipboardDetail>
               if (item == null && _error == null)
                 const Center(child: CircularProgressIndicator()),
               if (item != null && item.contentType != 'image')
-                SelectableText(item.content),
+                SizedBox(
+                  width: double.infinity,
+                  child: SelectableText(
+                    item.content,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodyMedium?.copyWith(height: 1.6),
+                  ),
+                ),
               if (item != null && item.contentType == 'image')
                 _image(item.content),
               if (item?.contentType == 'rich' && item?.imageUrl != null)

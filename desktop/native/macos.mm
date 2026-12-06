@@ -55,7 +55,16 @@ static BOOL systemQuit(){
  for(NSArray *entry in @[@[@"登录 / 切换账号",NSStringFromSelector(@selector(login))],@[@"历史记录",NSStringFromSelector(@selector(showHistory))],@[@"解锁旧记录",NSStringFromSelector(@selector(unlock))],@[@"同步当前剪贴板",NSStringFromSelector(@selector(sync))],@[@"暂停 / 恢复",NSStringFromSelector(@selector(pause))],@[@"退出登录",NSStringFromSelector(@selector(logout))],@[@"退出",NSStringFromSelector(@selector(quit))]]){
   NSMenuItem *item=[[NSMenuItem alloc]initWithTitle:entry[0] action:NSSelectorFromString(entry[1]) keyEquivalent:@""];item.target=self;[menu addItem:item];
  }
- NSMenu *bar=[NSMenu new];NSMenuItem *appMenu=[NSMenuItem new];[bar addItem:appMenu];NSMenu *commands=[NSMenu new];NSMenuItem *open=[[NSMenuItem alloc]initWithTitle:@"打开共享剪贴板" action:@selector(showHistory) keyEquivalent:@"0"];open.target=self;[commands addItem:open];[commands addItem:NSMenuItem.separatorItem];NSMenuItem *exit=[[NSMenuItem alloc]initWithTitle:@"关闭窗口（菜单栏继续同步）" action:@selector(hideToMenuBar) keyEquivalent:@"q"];exit.target=self;[commands addItem:exit];appMenu.submenu=commands;NSApp.mainMenu=bar;
+ NSMenu *bar=[NSMenu new];NSMenuItem *appMenu=[NSMenuItem new];[bar addItem:appMenu];NSMenu *commands=[NSMenu new];NSMenuItem *open=[[NSMenuItem alloc]initWithTitle:@"打开共享剪贴板" action:@selector(showHistory) keyEquivalent:@"0"];open.target=self;[commands addItem:open];[commands addItem:NSMenuItem.separatorItem];NSMenuItem *exit=[[NSMenuItem alloc]initWithTitle:@"关闭窗口（菜单栏继续同步）" action:@selector(hideToMenuBar) keyEquivalent:@"q"];exit.target=self;[commands addItem:exit];appMenu.submenu=commands;
+ NSMenuItem *editItem=[NSMenuItem new];[bar addItem:editItem];NSMenu *edit=[[NSMenu alloc]initWithTitle:@"编辑"];
+ [edit addItemWithTitle:@"撤销" action:@selector(undo:) keyEquivalent:@"z"];
+ NSMenuItem *redo=[[NSMenuItem alloc]initWithTitle:@"重做" action:@selector(redo:) keyEquivalent:@"z"];redo.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagShift;[edit addItem:redo];
+ [edit addItem:NSMenuItem.separatorItem];
+ [edit addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
+ [edit addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];
+ [edit addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
+ [edit addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
+ editItem.submenu=edit;NSApp.mainMenu=bar;
  tray.menu=menu;lastChange=NSPasteboard.generalPasteboard.changeCount;
  self.timer=[NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(tick) userInfo:nil repeats:YES];self.timer.tolerance=.25;
  [[[NSWorkspace sharedWorkspace]notificationCenter]addObserver:self selector:@selector(sleep:) name:NSWorkspaceWillSleepNotification object:nil];
@@ -88,7 +97,7 @@ static BOOL systemQuit(){
  NSAlert *alert=[NSAlert new];alert.messageText=@"解锁旧记录";alert.informativeText=@"仅用于读取旧内容，不影响新内容同步。";
  [alert addButtonWithTitle:@"解锁"];[alert addButtonWithTitle:@"取消"];
  NSSecureTextField *field=[[NSSecureTextField alloc]initWithFrame:NSMakeRect(0,0,340,24)];field.placeholderString=@"旧记录原来使用的密码";alert.accessoryView=field;
- [NSApp activateIgnoringOtherApps:YES];if([alert runModal]==NSAlertFirstButtonReturn)sc_event(11,field.stringValue.UTF8String);
+ [NSApp activateIgnoringOtherApps:YES];if([alert runModal]==NSAlertFirstButtonReturn){[mainWindow invalidateDetail];sc_event(11,field.stringValue.UTF8String);}
 }
 -(void)showHistory{[mainWindow open];}
 -(void)sync{sc_event(2,"manual");}

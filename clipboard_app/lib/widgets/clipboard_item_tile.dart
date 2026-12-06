@@ -133,11 +133,13 @@ class ClipboardItemTile extends StatelessWidget {
   }
 
   Widget _buildTextContent(BuildContext context) {
-    return Text(
-      item.content,
-      maxLines: 5,
-      overflow: TextOverflow.ellipsis,
-      style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.6),
+    return SelectionArea(
+      child: Text(
+        item.content,
+        maxLines: 5,
+        overflow: TextOverflow.ellipsis,
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.6),
+      ),
     );
   }
 
@@ -179,11 +181,13 @@ class ClipboardItemTile extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // 文本部分
-        Text(
-          item.content,
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.6),
+        SelectionArea(
+          child: Text(
+            item.content,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.6),
+          ),
         ),
         // 图片部分（如有预览）
         if (item.imageUrl != null || item.preview != null) ...[

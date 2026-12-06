@@ -1,6 +1,6 @@
 Unicode true
 !ifndef VERSION
-!define VERSION "1.1.16"
+!define VERSION "1.1.17"
 !endif
 Name "Shared Clipboard"
 OutFile "SharedClipboard-${VERSION}-windows-x64-setup.exe"
