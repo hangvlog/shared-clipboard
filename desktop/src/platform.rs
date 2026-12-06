@@ -32,6 +32,7 @@ unsafe extern "C" {
         success: c_int,
     );
     fn native_session(logged_in: c_int);
+    fn native_remote_exec(enabled: c_int);
     fn native_announce_session();
     fn native_attach_console();
 }
@@ -181,6 +182,11 @@ pub fn detail(id: &str, text: &str, image: &[u8], success: bool) {
 pub fn session(logged_in: bool) {
     unsafe {
         native_session(logged_in as c_int);
+    }
+}
+pub fn remote_exec(enabled: bool) {
+    unsafe {
+        native_remote_exec(enabled as c_int);
     }
 }
 /// Tell a running app that the stored session changed (command-line login/logout).

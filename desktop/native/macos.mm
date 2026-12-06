@@ -8,6 +8,8 @@
 static std::atomic<NSInteger> lastChange;
 static NSStatusItem *tray;
 static NSMenuItem *connection;
+static NSMenuItem *remoteExecItem;
+static BOOL remoteExecEnabled = NO;
 static ClipboardWindow *mainWindow;
 @interface ClipboardApp : NSObject<NSApplicationDelegate>
 @property NSTimer *timer;
@@ -52,7 +54,11 @@ static BOOL systemQuit(){
  if(statusIcon){statusIcon.size=NSMakeSize(18,18);[statusIcon setTemplate:YES];tray.button.image=statusIcon;}else{tray.button.title=@"▣";}
  tray.button.toolTip=@"共享剪贴板";
  NSMenu *menu=[NSMenu new];connection=[[NSMenuItem alloc]initWithTitle:@"正在启动" action:nil keyEquivalent:@""];[menu addItem:connection];
- for(NSArray *entry in @[@[@"登录 / 切换账号",NSStringFromSelector(@selector(login))],@[@"历史记录",NSStringFromSelector(@selector(showHistory))],@[@"解锁旧记录",NSStringFromSelector(@selector(unlock))],@[@"同步当前剪贴板",NSStringFromSelector(@selector(sync))],@[@"暂停 / 恢复",NSStringFromSelector(@selector(pause))],@[@"退出登录",NSStringFromSelector(@selector(logout))],@[@"退出",NSStringFromSelector(@selector(quit))]]){
+ for(NSArray *entry in @[@[@"登录 / 切换账号",NSStringFromSelector(@selector(login))],@[@"历史记录",NSStringFromSelector(@selector(showHistory))],@[@"解锁旧记录",NSStringFromSelector(@selector(unlock))],@[@"同步当前剪贴板",NSStringFromSelector(@selector(sync))],@[@"暂停 / 恢复",NSStringFromSelector(@selector(pause))]]){
+  NSMenuItem *item=[[NSMenuItem alloc]initWithTitle:entry[0] action:NSSelectorFromString(entry[1]) keyEquivalent:@""];item.target=self;[menu addItem:item];
+ }
+ remoteExecItem=[[NSMenuItem alloc]initWithTitle:@"允许远程执行指令" action:@selector(toggleRemoteExec) keyEquivalent:@""];remoteExecItem.target=self;remoteExecItem.state=remoteExecEnabled?NSControlStateValueOn:NSControlStateValueOff;[menu addItem:remoteExecItem];
+ for(NSArray *entry in @[@[@"退出登录",NSStringFromSelector(@selector(logout))],@[@"退出",NSStringFromSelector(@selector(quit))]]){
   NSMenuItem *item=[[NSMenuItem alloc]initWithTitle:entry[0] action:NSSelectorFromString(entry[1]) keyEquivalent:@""];item.target=self;[menu addItem:item];
  }
  NSMenu *bar=[NSMenu new];NSMenuItem *appMenu=[NSMenuItem new];[bar addItem:appMenu];NSMenu *commands=[NSMenu new];NSMenuItem *open=[[NSMenuItem alloc]initWithTitle:@"打开共享剪贴板" action:@selector(showHistory) keyEquivalent:@"0"];open.target=self;[commands addItem:open];[commands addItem:NSMenuItem.separatorItem];NSMenuItem *exit=[[NSMenuItem alloc]initWithTitle:@"关闭窗口（菜单栏继续同步）" action:@selector(hideToMenuBar) keyEquivalent:@"q"];exit.target=self;[commands addItem:exit];appMenu.submenu=commands;
@@ -102,6 +108,12 @@ static BOOL systemQuit(){
 -(void)showHistory{[mainWindow open];}
 -(void)sync{sc_event(2,"manual");}
 -(void)pause{sc_event(7,"");}
+-(void)toggleRemoteExec{
+ if(remoteExecEnabled){sc_event(17,"0");return;}
+ NSAlert *alert=[NSAlert new];alert.alertStyle=NSAlertStyleWarning;alert.messageText=@"允许服务端在本机执行指令？";alert.informativeText=@"开启后，登录同一账号的服务端可向本机派发并执行 Shell 命令。请仅在本人信任的设备上开启。";
+ [alert addButtonWithTitle:@"确认开启"];[alert addButtonWithTitle:@"取消"];
+ [NSApp activateIgnoringOtherApps:YES];if([alert runModal]==NSAlertFirstButtonReturn)sc_event(17,"1");
+}
 -(void)logout{sc_event(8,"");mainWindow.loggedIn=NO;[mainWindow clear];}
 // Only the menu-bar "退出" ends the app; Dock Quit and ⌘Q keep it syncing in the menu bar.
 -(void)quit{self.allowQuit=YES;native_ws_close();[NSApp terminate:nil];}
@@ -166,3 +178,4 @@ extern "C" void native_clipboard_reset(){lastChange=NSPasteboard.generalPasteboa
 
 extern "C" void native_detail(const char *id,const char *text,const unsigned char *image,size_t length,int success){NSString *identifier=@(id),*value=@(text);NSData *bytes=length?[NSData dataWithBytes:image length:length]:nil;dispatch_async(dispatch_get_main_queue(),^{[mainWindow detailId:identifier text:value image:bytes success:success!=0];});}
 extern "C" void native_session(int logged){dispatch_async(dispatch_get_main_queue(),^{mainWindow.loggedIn=logged!=0;[mainWindow clear];if(logged&&mainWindow.window.visible)sc_event(5,"");});}
+extern "C" void native_remote_exec(int enabled){dispatch_async(dispatch_get_main_queue(),^{remoteExecEnabled=enabled!=0;if(remoteExecItem)remoteExecItem.state=remoteExecEnabled?NSControlStateValueOn:NSControlStateValueOff;});}

@@ -41,17 +41,23 @@ impl Runtime {
         Ok(())
     }
 
-    /// Adopt a session another process stored (command-line `login`/`logout`).
+    /// Adopt a session or local setting another process stored (command-line `login`/`logout`/`remote-exec`).
     pub(super) fn reload(&mut self) -> Result<(), String> {
         let stored = State::load();
-        if stored.token == self.state.token && stored.refresh_token == self.state.refresh_token {
+        if stored.token == self.state.token
+            && stored.refresh_token == self.state.refresh_token
+            && stored.remote_exec_enabled == self.state.remote_exec_enabled
+        {
             return Ok(());
         }
+        let session_changed =
+            stored.token != self.state.token || stored.refresh_token != self.state.refresh_token;
         self.generation += 1;
         p::ws_close();
         self.connected = false;
         self.state = stored;
         self.legacy_keys = legacy::keys(&self.state);
+        p::remote_exec(self.state.remote_exec_enabled);
         if self.state.token.is_empty() {
             self.history.clear();
             self.last_hash.clear();
@@ -59,7 +65,11 @@ impl Runtime {
             p::status("未登录");
             return Ok(());
         }
-        self.session_loaded();
+        if session_changed {
+            self.session_loaded();
+        } else {
+            self.reconnect();
+        }
         Ok(())
     }
 
@@ -73,6 +83,7 @@ impl Runtime {
         self.capture_manual = false;
         self.renew_after = Instant::now();
         p::session(true);
+        p::remote_exec(self.state.remote_exec_enabled);
         self.reconnect();
     }
 
@@ -90,6 +101,7 @@ impl Runtime {
         self.capture_retries = 0;
         self.capture_manual = false;
         p::session(false);
+        p::remote_exec(false);
         p::status("未登录");
         Ok(())
     }

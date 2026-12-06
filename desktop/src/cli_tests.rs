@@ -78,3 +78,29 @@ fn piped_password_drops_byte_order_mark_and_line_ending_only() {
     assert_eq!(password_line("\u{feff}123456789\r\n"), "123456789");
     assert_eq!(password_line(" pass word \n"), " pass word ");
 }
+
+#[test]
+fn remote_exec_defaults_off_toggles_locally_and_resets_on_account_switch_or_logout() {
+    let mut state = existing();
+    assert!(!state.remote_exec_enabled);
+    apply_remote_exec(&mut state, "enable").unwrap();
+    assert!(state.remote_exec_enabled);
+    let shown = status(&state);
+    assert_eq!(shown["device_id"], "0123456789abcdef0123456789abcdef");
+    assert_eq!(shown["remote_exec_enabled"], true);
+
+    // Same-account re-login preserves opt-in; different account resets to false.
+    let same = fake(&[(200, issued("hang")), (200, json!({}))]);
+    sign_in(&same, &mut state, "hang", "secret").unwrap();
+    assert!(state.remote_exec_enabled);
+
+    let other = fake(&[(200, issued("other-user")), (200, json!({}))]);
+    sign_in(&other, &mut state, "other-user", "secret").unwrap();
+    assert!(!state.remote_exec_enabled);
+
+    apply_remote_exec(&mut state, "enable").unwrap();
+    assert!(state.remote_exec_enabled);
+    let _ = state.sign_out();
+    assert!(!state.remote_exec_enabled);
+    assert!(apply_remote_exec(&mut state, "bogus").is_err());
+}

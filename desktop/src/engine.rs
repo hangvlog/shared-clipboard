@@ -1,5 +1,8 @@
 mod auth;
-use crate::endpoints::{endpoint, ws};
+mod commands;
+mod history;
+use crate::commands::{ExecReport, Executor};
+use crate::endpoints::ws;
 use crate::{
     content::{self, MAX_IMAGE},
     crypto, legacy,
@@ -9,7 +12,10 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 const MAX_CLIPBOARD_RETRIES: u8 = 4;
 const CLIPBOARD_RETRY_DELAY: Duration = Duration::from_millis(400);
@@ -33,6 +39,8 @@ struct Runtime {
     capture_retry: Option<Instant>,
     capture_retries: u8,
     capture_manual: bool,
+    executor: Executor,
+    pending_reports: VecDeque<ExecReport>,
 }
 impl Runtime {
     fn restore_legacy_keys(&mut self) -> Result<(), String> {
@@ -181,7 +189,7 @@ impl Runtime {
         } else if packet.starts_with("40") {
             p::ws_send(&format!(
                 "421{}",
-                json!(["register_device",{"deviceId":self.state.device,"deviceType":"desktop","deviceName":if cfg!(target_os="macos"){"Mac"}else{"Windows"},"platform":std::env::consts::OS,"appVersion":env!("CARGO_PKG_VERSION"),"token":self.state.token}])
+                json!(["register_device",{"deviceId":self.state.device,"deviceType":"desktop","deviceName":if cfg!(target_os="macos"){"Mac"}else{"Windows"},"platform":std::env::consts::OS,"appVersion":env!("CARGO_PKG_VERSION"),"capabilities":self.capabilities(),"token":self.state.token}])
             ));
         } else if let Some(ack) = packet.strip_prefix("431") {
             let ack: Value = serde_json::from_str(ack).map_err(|_| "注册失败")?;
@@ -194,6 +202,8 @@ impl Runtime {
             self.delay = 1;
             p::status("已连接 · 自动同步");
             self.flush()?;
+            self.flush_command_reports()?;
+            self.pull_pending_commands()?;
             // Fetch only the latest record after reconnect. History stays server-side.
             let rows = self.call("GET", "/clipboard/history?limit=1", &Value::Null)?;
             if let Some(item) = rows.as_array().and_then(|a| a.first()) {
@@ -212,6 +222,10 @@ impl Runtime {
             let event: Value = serde_json::from_str(event).map_err(|_| "同步消息无效")?;
             if event[0] == "clipboard_sync" {
                 self.receive(event[1]["item"].clone())?;
+            } else if event[0] == "device_command" {
+                self.handle_remote_command(event[1].clone())?;
+            } else if event[0] == "device_command_cancel" {
+                self.handle_remote_cancel(event[1].clone());
             }
         }
         Ok(())
@@ -243,46 +257,7 @@ impl Runtime {
                     p::status("离线 · 自动重连");
                 }
             }
-            5 => {
-                if self.state.token.is_empty() {
-                    return Err("请先登录".into());
-                }
-                self.restore_legacy_keys()?;
-                let rows = self.call(
-                    "GET",
-                    "/clipboard/history?limit=50&metadata_only=true",
-                    &Value::Null,
-                )?;
-                self.history = rows.as_array().cloned().unwrap_or_default();
-                let labels = self
-                    .history
-                    .iter()
-                    .map(|v| {
-                        // Fetch one text body at a time; retain only its short label.
-                        let full = if v["encrypted"] == true && v["contentType"] == "text" {
-                            p::request(
-                                "GET",
-                                &endpoint(&format!(
-                                    "/clipboard/item/{}",
-                                    v["id"].as_str().unwrap_or("")
-                                )),
-                                &self.state.token,
-                                &Value::Null,
-                            )
-                            .unwrap_or(v.clone())
-                        } else {
-                            v.clone()
-                        };
-                        (
-                            v["id"].as_str().unwrap_or("").to_string(),
-                            legacy::summary(
-                                &legacy::decrypt(full, &self.legacy_keys).unwrap_or(v.clone()),
-                            ),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                p::history(&labels);
-            }
+            5 => self.load_history()?,
             6 => {
                 if let Some(item) = content::selected(&self.history, &data) {
                     let path = format!("/clipboard/item/{}", item["id"].as_str().unwrap_or(""));
@@ -316,22 +291,12 @@ impl Runtime {
                     }
                 }
             }
-            12 => {
-                if let Some(item) = content::selected(&self.history, &data) {
-                    let id = item["id"].as_str().unwrap_or("").to_string();
-                    let result = self
-                        .call("GET", &format!("/clipboard/item/{id}"), &Value::Null)
-                        .and_then(|item| content::decode(item, &self.legacy_keys));
-                    let id = id.as_str();
-                    match result {
-                        Ok((text, image)) => p::detail(id, &text, &image, true),
-                        Err(e) => p::detail(id, &e, &[], false),
-                    }
-                }
-            }
+            12 => self.load_detail(&data),
             13 => self.history_visible = data == "1",
             14 => self.resumed(&data)?,
             15 => self.reload()?,
+            16 => self.flush_command_reports()?,
+            17 => self.set_remote_exec(data == "1")?,
             _ => {}
         }
         Ok(())
@@ -355,9 +320,12 @@ pub fn run() {
         capture_retry: None,
         capture_retries: 0,
         capture_manual: false,
+        executor: Executor::new(),
+        pending_reports: VecDeque::new(),
     };
     let signed_in = !r.state.token.is_empty();
     p::session(signed_in);
+    p::remote_exec(r.state.remote_exec_enabled);
     r.reconnect();
     if !signed_in {
         p::status("请登录同一个账号")
@@ -366,7 +334,7 @@ pub fn run() {
         let now = Instant::now();
         let mut sync = if !r.connected && !r.state.token.is_empty() && !r.state.paused {
             r.retry.saturating_duration_since(now)
-        } else if r.connected && !r.state.pending.is_empty() {
+        } else if r.connected && (!r.state.pending.is_empty() || !r.pending_reports.is_empty()) {
             Duration::from_secs(15)
         } else {
             Duration::from_secs(86400)
@@ -387,6 +355,9 @@ pub fn run() {
                 }
                 if r.connected {
                     if let Err(e) = r.flush() {
+                        r.failure(e);
+                    }
+                    if let Err(e) = r.flush_command_reports() {
                         r.failure(e);
                     }
                 } else if Instant::now() >= r.retry {

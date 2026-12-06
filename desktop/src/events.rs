@@ -32,7 +32,7 @@ pub fn send(kind: i32, data: String) {
             }
             return;
         }
-    } else if kind == 5 && inbox.rows.iter().any(|(k, _)| *k == 5) {
+    } else if (kind == 5 || kind == 16) && inbox.rows.iter().any(|(k, _)| *k == kind) {
         return;
     }
     if data.len() > 8_000_000 || inbox.bytes + data.len() > 8_000_000 || inbox.rows.len() >= 32 {

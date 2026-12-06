@@ -8,12 +8,15 @@ use crate::{
 use serde_json::json;
 use std::io::{BufRead, Write};
 
-const USAGE: &str = "用法: shared-clipboard login <账号>   # 从标准输入读取登录密码\n       shared-clipboard status\n       shared-clipboard logout";
+const USAGE: &str = "用法: shared-clipboard login <账号>   # 从标准输入读取登录密码\n       shared-clipboard status\n       shared-clipboard logout\n       shared-clipboard remote-exec <enable|disable|status>";
 
 /// `None` when started without a command, i.e. as the desktop app.
 pub fn run(args: &[String]) -> Option<i32> {
     let command = args.first()?.as_str();
-    if !matches!(command, "login" | "status" | "logout" | "help" | "--help" | "-h") {
+    if !matches!(
+        command,
+        "login" | "status" | "logout" | "remote-exec" | "help" | "--help" | "-h"
+    ) {
         return None;
     }
     platform::attach_console();
@@ -24,6 +27,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         },
         "status" => Ok(status(&State::load())),
         "logout" => logout(),
+        "remote-exec" => remote_exec(args.get(1).map(|s| s.as_str()).unwrap_or("status")),
         "help" | "--help" | "-h" => Ok(json!({"usage": USAGE})),
         _ => return None,
     };
@@ -78,11 +82,33 @@ fn logout() -> Result<serde_json::Value, String> {
     Ok(status(&state))
 }
 
+fn remote_exec(action: &str) -> Result<serde_json::Value, String> {
+    let mut state = State::load();
+    apply_remote_exec(&mut state, action)?;
+    if action != "status" {
+        state.save()?;
+        platform::announce_session();
+    }
+    Ok(status(&state))
+}
+
+fn apply_remote_exec(state: &mut State, action: &str) -> Result<(), String> {
+    match action {
+        "enable" | "on" => state.remote_exec_enabled = true,
+        "disable" | "off" => state.remote_exec_enabled = false,
+        "status" => {}
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
 fn status(state: &State) -> serde_json::Value {
     json!({
         "ok": true,
         "signed_in": !state.token.is_empty(),
         "username": state.username,
+        "device_id": state.device,
+        "remote_exec_enabled": state.remote_exec_enabled,
         "renewable": !state.refresh_token.is_empty(),
         "expires_in": state.expires_at.saturating_sub(session::now()),
     })

@@ -80,7 +80,7 @@ fn find_rc_exe() -> std::path::PathBuf {
 fn compile_windows_resources() {
     let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let res = out_dir.join("windows.res");
-    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.1.17".into());
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.1.18".into());
     let mut parts = version
         .split('.')
         .map(|s| s.parse::<u32>().unwrap_or(0));

@@ -21,6 +21,8 @@ pub struct State {
     pub paused: bool,
     pub last_id: String,
     pub storage_key: String,
+    /// Local-only opt-in for server-dispatched command execution. Defaults to false.
+    pub remote_exec_enabled: bool,
 }
 impl Default for State {
     fn default() -> Self {
@@ -35,6 +37,7 @@ impl Default for State {
             paused: false,
             last_id: String::new(),
             storage_key: crypto::random_key(),
+            remote_exec_enabled: false,
         }
     }
 }
@@ -112,13 +115,15 @@ impl State {
     /// stored legacy key for the same account. Returns the previous refresh credential to revoke.
     pub fn sign_in(&mut self, grant: Grant, key: Option<String>) -> String {
         let previous = std::mem::take(&mut self.refresh_token);
+        let same_account = grant.username == self.username;
         let key = key.unwrap_or_else(|| {
-            if grant.username == self.username {
+            if same_account {
                 self.key.clone()
             } else {
                 String::new()
             }
         });
+        let remote_exec_enabled = same_account && self.remote_exec_enabled;
         self.clear_pending();
         *self = State {
             username: grant.username,
@@ -127,6 +132,7 @@ impl State {
             expires_at: grant.expires_at,
             key,
             device: self.device.clone(),
+            remote_exec_enabled,
             ..State::default()
         };
         previous

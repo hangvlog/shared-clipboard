@@ -15,7 +15,7 @@ static HICON appIconBig=nullptr,appIconSmall=nullptr;
 static NOTIFYICONDATAW tray={sizeof(tray)};
 static std::wstring connectionStatus=L"正在启动";
 static std::atomic<DWORD> lastRevision{0};
-static bool loggedIn=false,historyVisible=false,wtsRegistered=false;
+static bool loggedIn=false,historyVisible=false,wtsRegistered=false,remoteExecEnabled=false;
 static UINT showMessage=0,taskbarCreated=0;
 struct Preview {std::string id;std::wstring text;std::vector<unsigned char> image;bool success;};
 struct HistoryRow {std::string id;std::wstring text;};
@@ -74,9 +74,16 @@ static void unlock(){if(dialog){SetForegroundWindow(dialog);return;}createDialog
 }
 static void menu(){
  HMENU m=CreatePopupMenu();AppendMenuW(m,MF_STRING,1,L"打开主窗口");AppendMenuW(m,MF_SEPARATOR,0,nullptr);
- AppendMenuW(m,MF_STRING,2,L"登录 / 切换账号");AppendMenuW(m,MF_STRING,3,L"解锁旧记录");AppendMenuW(m,MF_STRING,4,L"暂停 / 恢复同步");AppendMenuW(m,MF_STRING,5,L"退出登录");AppendMenuW(m,MF_SEPARATOR,0,nullptr);AppendMenuW(m,MF_STRING,6,L"退出程序");
+ AppendMenuW(m,MF_STRING,2,L"登录 / 切换账号");AppendMenuW(m,MF_STRING,3,L"解锁旧记录");AppendMenuW(m,MF_STRING,4,L"暂停 / 恢复同步");
+ AppendMenuW(m,MF_STRING|(remoteExecEnabled?MF_CHECKED:MF_UNCHECKED),7,L"允许远程执行指令");
+ AppendMenuW(m,MF_STRING,5,L"退出登录");AppendMenuW(m,MF_SEPARATOR,0,nullptr);AppendMenuW(m,MF_STRING,6,L"退出程序");
  POINT pt;GetCursorPos(&pt);SetForegroundWindow(mainWindow);int id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,mainWindow,nullptr);DestroyMenu(m);
- if(id==1)showMain();if(id==2)login();if(id==3)unlock();if(id==4)sc_event(7,"");if(id==5){sc_event(8,"");ui::clear();loggedIn=false;}if(id==6)DestroyWindow(mainWindow);
+ if(id==1)showMain();if(id==2)login();if(id==3)unlock();if(id==4)sc_event(7,"");
+ if(id==7){
+  if(remoteExecEnabled)sc_event(17,"0");
+  else if(MessageBoxW(mainWindow,L"开启后，登录同一账号的服务端可向本机派发并执行本地命令。\n请仅在本人信任的设备上开启，确认开启吗？",L"允许远程执行指令",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES)sc_event(17,"1");
+ }
+ if(id==5){sc_event(8,"");ui::clear();loggedIn=false;}if(id==6)DestroyWindow(mainWindow);
 }
 static LRESULT CALLBACK WndProc(HWND window,UINT message,WPARAM w,LPARAM l){
  if(message==showMessage&&showMessage){showMain();return 0;}
@@ -119,6 +126,7 @@ static LRESULT CALLBACK WndProc(HWND window,UINT message,WPARAM w,LPARAM l){
  if(message==WM_APP+5){if(historyVisible)ui::end();return 0;}
  if(message==WM_APP+6){auto data=(Preview*)l;if(historyVisible)ui::showDetail(data->id,data->text,data->image,data->success);delete data;return 0;}
  if(message==WM_APP+7){loggedIn=w!=0;ui::clear();if(loggedIn&&historyVisible)loadHistory();return 0;}
+ if(message==WM_APP+8){remoteExecEnabled=w!=0;return 0;}
  if(message==WM_DESTROY){
   KillTimer(window,CLIPBOARD_DEBOUNCE_TIMER);
   if(wtsRegistered){WTSUnRegisterSessionNotification(window);wtsRegistered=false;}
@@ -168,3 +176,4 @@ extern "C" void native_written(){lastRevision=GetClipboardSequenceNumber();}
 extern "C" HWND native_clipboard_owner(){return mainWindow;}
 extern "C" void native_clipboard_reset(){lastRevision=GetClipboardSequenceNumber();}
 extern "C" void native_session(int logged_in){PostMessageW(mainWindow,WM_APP+7,logged_in,0);}
+extern "C" void native_remote_exec(int enabled){if(mainWindow)PostMessageW(mainWindow,WM_APP+8,enabled,0);else remoteExecEnabled=enabled!=0;}

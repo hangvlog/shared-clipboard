@@ -10,6 +10,7 @@ void sc_history_select(int index);
 void sc_release(char *text);
 int native_run(void);
 void native_session(int logged_in);
+void native_remote_exec(int enabled);
 void native_status(const char *text);
 void native_history_begin(void);
 void native_history_item(const char *id, const char *text);
