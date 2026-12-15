@@ -59,7 +59,7 @@ impl Runtime {
         self.legacy_keys = legacy::keys(&self.state);
         p::remote_exec(self.state.remote_exec_enabled);
         if self.state.token.is_empty() {
-            self.history.clear();
+            self.clear_history();
             self.last_hash.clear();
             p::session(false);
             p::status("未登录");
@@ -77,7 +77,7 @@ impl Runtime {
         p::reset_clipboard();
         crate::events::discard_clipboard();
         self.last_hash.clear();
-        self.history.clear();
+        self.clear_history();
         self.capture_retry = None;
         self.capture_retries = 0;
         self.capture_manual = false;
@@ -96,7 +96,7 @@ impl Runtime {
         revoke(refresh_token, self.state.device.clone());
         self.legacy_keys.clear();
         self.last_hash.clear();
-        self.history.clear();
+        self.clear_history();
         self.capture_retry = None;
         self.capture_retries = 0;
         self.capture_manual = false;
@@ -108,11 +108,21 @@ impl Runtime {
 
     /// Authenticated REST call; a 401 renews the session and retries once with the new token.
     pub(super) fn call(&mut self, method: &str, path: &str, body: &Value) -> Result<Value, String> {
+        self.call_envelope(method, path, body)
+            .map(|v| v["data"].clone())
+    }
+
+    pub(super) fn call_envelope(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: &Value,
+    ) -> Result<Value, String> {
         let stale = self.state.token.clone();
-        match p::request(method, &endpoint(path), &stale, body) {
+        match p::request_envelope(method, &endpoint(path), &stale, body) {
             Err(e) if e == EXPIRED => {
                 self.renew(&stale)?;
-                p::request(method, &endpoint(path), &self.state.token, body).map_err(|e| {
+                p::request_envelope(method, &endpoint(path), &self.state.token, body).map_err(|e| {
                     if e == EXPIRED {
                         UNAVAILABLE.into()
                     } else {

@@ -481,4 +481,84 @@ void main() {
       }
     },
   );
+
+  test('supports paginating beyond 50 items and server-side keyword search', () async {
+    final all = List.generate(
+      75,
+      (i) => ClipboardItem(
+        id: 'rec-$i',
+        content: i == 68 ? '第69条目标关键词-Invoice' : '普通记录-$i',
+        contentType: 'text',
+        deviceId: 'mac',
+        deviceName: 'Mac',
+        createdAt: '2026-12-01T00:${(i ~/ 60).toString().padLeft(2, '0')}:${(i % 60).toString().padLeft(2, '0')}',
+      ),
+    );
+    final queries = <Map<String, String>>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((request) async {
+      request.response.headers.contentType = ContentType.json;
+      final path = request.uri.path;
+      if (path.endsWith('/encryption-salt')) {
+        request.response.write(jsonEncode({'code': 1, 'data': {'password': null}}));
+      } else if (path.endsWith('/history')) {
+        final q = request.uri.queryParameters['q'] ?? '';
+        final limit = int.parse(request.uri.queryParameters['limit'] ?? '50');
+        final offset = int.parse(request.uri.queryParameters['offset'] ?? '0');
+        queries.add(Map.of(request.uri.queryParameters));
+        final matched = q.isEmpty
+            ? all
+            : all.where((r) => r.content.toLowerCase().contains(q.toLowerCase())).toList();
+        final slice = matched.skip(offset).take(limit).map((r) => r.toJson()).toList();
+        request.response.write(jsonEncode({
+          'code': 1,
+          'data': slice,
+          'total': matched.length,
+          'offset': offset,
+          'limit': limit,
+          'hasMore': offset + slice.length < matched.length,
+        }));
+      } else {
+        request.response.write(jsonEncode({'code': 1, 'data': {}}));
+      }
+      await request.response.close();
+    });
+    final platform = MemoryPlatform();
+    final base = 'http://127.0.0.1:${server.port}';
+    final manager = ClipboardManager(
+      config: ClipboardConfig(apiBaseUrl: base, wsBaseUrl: base, token: 'tok'),
+      platform: platform,
+      accountUsername: 'fixture-user',
+      autoCopyRemote: false,
+    );
+    try {
+      await manager.syncWithServer();
+      expect(manager.items, hasLength(50));
+      expect(manager.totalCount, 75);
+      expect(manager.hasMore, isTrue);
+
+      await manager.loadMore();
+      expect(manager.items, hasLength(75));
+      expect(manager.hasMore, isFalse);
+      expect(manager.items.last.id, 'rec-74');
+
+      // Search finds item #69 beyond the first 50 and does not wipe local cache.
+      await manager.search('invoice');
+      expect(manager.searchQuery, 'invoice');
+      expect(manager.items, hasLength(1));
+      expect(manager.items.first.id, 'rec-68');
+      expect(manager.hasMore, isFalse);
+      expect(await platform.getAllCachedItems(), hasLength(50));
+
+      // Clearing search restores paginated history.
+      await manager.search('');
+      expect(manager.items, hasLength(50));
+      expect(manager.hasMore, isTrue);
+      expect(queries.map((m) => m['offset']), ['0', '50', '0', '0']);
+      expect(queries[2]['q'], 'invoice');
+    } finally {
+      manager.dispose();
+      await server.close(force: true);
+    }
+  });
 }

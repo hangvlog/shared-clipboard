@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:clipboard_app/widgets/clipboard_detail.dart';
 import 'package:clipboard_app/widgets/clipboard_item_tile.dart';
+import 'package:clipboard_app/widgets/clipboard_search_bar.dart';
 import 'package:clipboard_core/clipboard_core.dart';
 
 void main() {
@@ -169,5 +170,30 @@ void main() {
     expect(formatClipboardTime('2026-11-02T20:45:00', now: now), '6小时前');
     expect(parseServerTime('2026-11-03T02:40:46').isUtc, isFalse);
     expect(formatClipboardTime('not a time'), 'not a time');
+  });
+
+  testWidgets('ClipboardSearchBar debounces typing and clears immediately', (
+    tester,
+  ) async {
+    final queries = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ClipboardSearchBar(
+            initialQuery: '',
+            onSearch: queries.add,
+          ),
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), '  测试关键词  ');
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(queries, isEmpty);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(queries, ['测试关键词']);
+
+    await tester.tap(find.byTooltip('清除搜索'));
+    await tester.pump();
+    expect(queries, ['测试关键词', '']);
   });
 }

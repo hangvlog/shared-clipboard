@@ -140,7 +140,7 @@ extern "C" int native_run(){@autoreleasepool{if(reopenExistingApplication())retu
 extern "C" void native_status(const char *text){NSString *s=@(text);dispatch_async(dispatch_get_main_queue(),^{connection.title=s;tray.button.toolTip=[@"共享剪贴板 · " stringByAppendingString:s];[mainWindow status:s];});}
 extern "C" void native_history_begin(){dispatch_async(dispatch_get_main_queue(),^{[mainWindow beginHistory];});}
 extern "C" void native_history_item(const char *id,const char *text){NSString *identifier=@(id),*s=@(text);dispatch_async(dispatch_get_main_queue(),^{[mainWindow addId:identifier label:s];});}
-extern "C" void native_history_end(){dispatch_async(dispatch_get_main_queue(),^{[mainWindow endHistory];});}
+extern "C" void native_history_end(int total,int has_more){dispatch_async(dispatch_get_main_queue(),^{[mainWindow endHistoryWithTotal:total hasMore:has_more!=0];});}
 extern "C" char *native_clipboard_text(){@autoreleasepool{
  NSPasteboard *pb=NSPasteboard.generalPasteboard;
  if([pb.types containsObject:NSPasteboardTypeFileURL])return strdup("");

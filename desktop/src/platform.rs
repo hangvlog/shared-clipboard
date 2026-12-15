@@ -23,7 +23,7 @@ unsafe extern "C" {
     fn native_free(ptr: *mut c_void);
     fn native_history_begin();
     fn native_history_item(id: *const c_char, text: *const c_char);
-    fn native_history_end();
+    fn native_history_end(total: c_int, has_more: c_int);
     fn native_detail(
         id: *const c_char,
         text: *const c_char,
@@ -69,7 +69,12 @@ pub fn raw(method: &str, url: &str, token: &str, body: &Value) -> (i32, String) 
     };
     (code, raw)
 }
-pub fn request(method: &str, url: &str, token: &str, body: &Value) -> Result<Value, String> {
+pub fn request_envelope(
+    method: &str,
+    url: &str,
+    token: &str,
+    body: &Value,
+) -> Result<Value, String> {
     let (code, raw) = raw(method, url, token, body);
     if code == 401 {
         return Err(crate::session::EXPIRED.into());
@@ -79,10 +84,13 @@ pub fn request(method: &str, url: &str, token: &str, body: &Value) -> Result<Val
     }
     let v: Value = serde_json::from_str(&raw).map_err(|_| "服务器响应无效")?;
     if v["code"] == 1 || v["code"] == 200 {
-        Ok(v["data"].clone())
+        Ok(v)
     } else {
         Err("服务器拒绝请求".into())
     }
+}
+pub fn request(method: &str, url: &str, token: &str, body: &Value) -> Result<Value, String> {
+    request_envelope(method, url, token, body).map(|v| v["data"].clone())
 }
 pub fn ws_open(url: &str, generation: u64) {
     unsafe { native_ws_open(c(url).as_ptr(), generation) }
@@ -142,13 +150,13 @@ pub fn write(text: &str, image: &[u8]) -> Result<(), String> {
         Err("无法写入剪贴板".into())
     }
 }
-pub fn history(rows: &[(String, String)]) {
+pub fn history(rows: &[(String, String)], total: usize, has_more: bool) {
     unsafe {
         native_history_begin();
         for (id, s) in rows {
             native_history_item(c(id).as_ptr(), c(s).as_ptr())
         }
-        native_history_end();
+        native_history_end(total.min(c_int::MAX as usize) as c_int, has_more as c_int);
     }
 }
 

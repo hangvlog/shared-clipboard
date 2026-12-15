@@ -16,6 +16,23 @@ class SyncResult {
   });
 }
 
+/// 分页历史结果
+class HistoryPage {
+  final List<ClipboardItem> items;
+  final int total;
+  final int offset;
+  final int limit;
+  final bool hasMore;
+
+  HistoryPage({
+    required this.items,
+    required this.total,
+    required this.offset,
+    required this.limit,
+    required this.hasMore,
+  });
+}
+
 /// 剪贴板 HTTP API 客户端
 ///
 /// 封装后端 5 个 REST API：history / add / sync / delete / clear。
@@ -71,19 +88,21 @@ class ClipboardApiClient {
     return Uri.decodeComponent(utf8.decode(base64Decode(encoded)));
   }
 
-  /// GET /clipboard/history - 获取剪贴板历史记录
-  ///
-  /// [limit] 最大返回条数，默认 200
-  /// [days] 按天数筛选（可选）
-  Future<List<ClipboardItem>> getHistory({
-    int limit = 200,
+  /// GET /clipboard/history - 获取剪贴板历史分页结果（支持关键词搜索与分页）
+  Future<HistoryPage> getHistoryPage({
+    int limit = 50,
+    int offset = 0,
+    String? query,
     int? days,
     bool metadataOnly = false,
   }) async {
     final params = <String, String>{
       'limit': limit.toString(),
+      'offset': offset.toString(),
       'metadata_only': metadataOnly.toString(),
     };
+    final trimmed = query?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) params['q'] = trimmed;
     if (days != null) params['days'] = days.toString();
 
     final uri = Uri.parse(
@@ -97,12 +116,44 @@ class ClipboardApiClient {
 
     if (body['code'] == 1 || body['code'] == 200) {
       final list = body['data'] as List;
-      return list
+      final items = list
           .map((e) => ClipboardItem.fromJson(e as Map<String, dynamic>))
           .toList();
+      final total = (body['total'] as num?)?.toInt() ?? (offset + items.length);
+      final hasMore =
+          (body['hasMore'] as bool?) ??
+          (items.length >= limit && offset + items.length < total);
+      return HistoryPage(
+        items: items,
+        total: total,
+        offset: offset,
+        limit: limit,
+        hasMore: hasMore,
+      );
     }
 
     throw ApiException(body['message'] as String? ?? '获取历史记录失败');
+  }
+
+  /// GET /clipboard/history - 获取剪贴板历史记录
+  ///
+  /// [limit] 最大返回条数，默认 200
+  /// [days] 按天数筛选（可选）
+  Future<List<ClipboardItem>> getHistory({
+    int limit = 200,
+    int offset = 0,
+    String? query,
+    int? days,
+    bool metadataOnly = false,
+  }) async {
+    final page = await getHistoryPage(
+      limit: limit,
+      offset: offset,
+      query: query,
+      days: days,
+      metadataOnly: metadataOnly,
+    );
+    return page.items;
   }
 
   Future<ClipboardItem> getItem(String id) async {

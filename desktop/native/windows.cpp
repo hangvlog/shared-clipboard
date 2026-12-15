@@ -10,6 +10,8 @@ extern "C" void native_watch_session();
 static constexpr WORD APP_ICON_ID=1;
 static constexpr UINT_PTR CLIPBOARD_DEBOUNCE_TIMER=1;
 static constexpr UINT CLIPBOARD_DEBOUNCE_MS=80;
+static constexpr UINT_PTR SEARCH_DEBOUNCE_TIMER=2;
+static constexpr UINT SEARCH_DEBOUNCE_MS=280;
 static HWND mainWindow,dialog,userField,passwordField,keyField;
 static HICON appIconBig=nullptr,appIconSmall=nullptr;
 static NOTIFYICONDATAW tray={sizeof(tray)};
@@ -101,10 +103,13 @@ static LRESULT CALLBACK WndProc(HWND window,UINT message,WPARAM w,LPARAM l){
   if(id==ui::Refresh)loadHistory();if(id==ui::Sync){if(loggedIn)sc_event(2,"manual");else login();}if(id==ui::Login)login();if(id==ui::More)menu();
   if(id==ui::History&&HIWORD(w)==LBN_SELCHANGE)ui::select();
   if(id==ui::CopySelection)ui::copySelection();
+  if(id==ui::Search&&HIWORD(w)==EN_CHANGE){if(!ui::isResettingSearch()){ui::updateSearchControls();SetTimer(window,SEARCH_DEBOUNCE_TIMER,SEARCH_DEBOUNCE_MS,nullptr);}}
+  if(id==ui::ClearSearch){KillTimer(window,SEARCH_DEBOUNCE_TIMER);if(loggedIn)ui::clearSearch();}
+  if(id==ui::LoadMore){if(loggedIn)ui::loadMore();}
   if(id==ui::Copy||(id==ui::History&&HIWORD(w)==LBN_DBLCLK)){auto id=ui::selection();if(!id.empty())sc_event(6,id.c_str());}
   return 0;
  }
- if(message==WM_CLOSE){if(dialog)DestroyWindow(dialog);historyVisible=false;ShowWindow(window,SW_HIDE);sc_event(13,"0");sc_event(9,"");ui::clear();return 0;}
+ if(message==WM_CLOSE){KillTimer(window,SEARCH_DEBOUNCE_TIMER);if(dialog)DestroyWindow(dialog);historyVisible=false;ShowWindow(window,SW_HIDE);sc_event(13,"0");sc_event(9,"");ui::clear();return 0;}
  if(message==WM_POWERBROADCAST){if(w==PBT_APMRESUMEAUTOMATIC){ensureClipboardSync(window);sc_event(14,"wake");}return TRUE;}
  if(message==WM_WTSSESSION_CHANGE){if(w==WTS_SESSION_UNLOCK||w==WTS_CONSOLE_CONNECT||w==WTS_REMOTE_CONNECT){ensureClipboardSync(window);sc_event(14,"active");}return 0;}
  if(message==WM_ACTIVATEAPP){if(w){ensureClipboardSync(window);sc_event(14,"active");}return 0;}
@@ -116,6 +121,11 @@ static LRESULT CALLBACK WndProc(HWND window,UINT message,WPARAM w,LPARAM l){
   if(revision!=lastRevision){lastRevision=revision;sc_event(2,"");}
   return 0;
  }
+ if(message==WM_TIMER&&w==SEARCH_DEBOUNCE_TIMER){
+  KillTimer(window,SEARCH_DEBOUNCE_TIMER);
+  if(loggedIn)ui::submitSearch();
+  return 0;
+ }
  if(message==WM_APP+1){if(l==WM_LBUTTONUP||l==WM_LBUTTONDBLCLK)showMain();if(l==WM_RBUTTONUP)menu();return 0;}
  if(message==WM_APP+2){auto text=(std::wstring*)l;connectionStatus=*text;delete text;ui::status(connectionStatus);wcsncpy_s(tray.szTip,(L"共享剪贴板 · "+connectionStatus).c_str(),_TRUNCATE);tray.uFlags=NIF_TIP;Shell_NotifyIconW(NIM_MODIFY,&tray);
   if(connectionStatus==L"请登录同一个账号"||connectionStatus==L"未登录"||connectionStatus.find(L"登录已过期")!=std::wstring::npos){loggedIn=false;ui::clear();}
@@ -123,12 +133,13 @@ static LRESULT CALLBACK WndProc(HWND window,UINT message,WPARAM w,LPARAM l){
  }
  if(message==WM_APP+3){if(historyVisible)ui::begin();return 0;}
  if(message==WM_APP+4){auto row=(HistoryRow*)l;if(historyVisible)ui::add(row->id,row->text);delete row;return 0;}
- if(message==WM_APP+5){if(historyVisible)ui::end();return 0;}
+ if(message==WM_APP+5){if(historyVisible)ui::end((int)w,l!=0);return 0;}
  if(message==WM_APP+6){auto data=(Preview*)l;if(historyVisible)ui::showDetail(data->id,data->text,data->image,data->success);delete data;return 0;}
  if(message==WM_APP+7){loggedIn=w!=0;ui::clear();if(loggedIn&&historyVisible)loadHistory();return 0;}
  if(message==WM_APP+8){remoteExecEnabled=w!=0;return 0;}
  if(message==WM_DESTROY){
   KillTimer(window,CLIPBOARD_DEBOUNCE_TIMER);
+  KillTimer(window,SEARCH_DEBOUNCE_TIMER);
   if(wtsRegistered){WTSUnRegisterSessionNotification(window);wtsRegistered=false;}
   if(dialog)DestroyWindow(dialog);
   RemoveClipboardFormatListener(window);
@@ -170,7 +181,7 @@ extern "C" int native_run(){
 extern "C" void native_status(const char* text){PostMessageW(mainWindow,WM_APP+2,0,(LPARAM)new std::wstring(ui::wide(text)));}
 extern "C" void native_history_begin(){PostMessageW(mainWindow,WM_APP+3,0,0);}
 extern "C" void native_history_item(const char* id,const char* text){PostMessageW(mainWindow,WM_APP+4,0,(LPARAM)new HistoryRow{id,ui::wide(text)});}
-extern "C" void native_history_end(){PostMessageW(mainWindow,WM_APP+5,0,0);}
+extern "C" void native_history_end(int total,int has_more){PostMessageW(mainWindow,WM_APP+5,(WPARAM)total,(LPARAM)has_more);}
 extern "C" void native_detail(const char* id,const char* text,const unsigned char* image,size_t length,int success){auto p=new Preview{id,ui::wide(text),{},success!=0};if(image&&length)p->image.assign(image,image+length);PostMessageW(mainWindow,WM_APP+6,0,(LPARAM)p);}
 extern "C" void native_written(){lastRevision=GetClipboardSequenceNumber();}
 extern "C" HWND native_clipboard_owner(){return mainWindow;}

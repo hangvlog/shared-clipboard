@@ -50,9 +50,12 @@ class ClipboardReader {
   Future<List<ClipboardItem>> history(
     List<ClipboardItem> snapshot, {
     required bool Function() active,
+    bool prunePreviews = true,
   }) async {
     final visible = <ClipboardItem>[];
-    _previews.removeWhere((id, _) => !snapshot.any((item) => item.id == id));
+    if (prunePreviews) {
+      _previews.removeWhere((id, _) => !snapshot.any((item) => item.id == id));
+    }
     for (final item in snapshot) {
       if (!active()) break;
       // One bounded text body at a time. Never preload full image histories.

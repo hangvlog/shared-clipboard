@@ -14,7 +14,7 @@ void native_remote_exec(int enabled);
 void native_status(const char *text);
 void native_history_begin(void);
 void native_history_item(const char *id, const char *text);
-void native_history_end(void);
+void native_history_end(int total, int has_more);
 void native_detail(const char *id, const char *text, const unsigned char *image, size_t length, int success);
 char *native_request(const char *method, const char *url, const char *token, const char *body, int *status);
 void native_ws_open(const char *url, unsigned long long generation);

@@ -31,12 +31,22 @@ class ClipboardManager {
   late final ClipboardSyncService _syncService;
   final ClipboardCryptoService _cryptoService = ClipboardCryptoService();
 
+  static const int defaultPageSize = 50;
+
   List<ClipboardItem> _items = [];
+  String _searchQuery = '';
+  int _totalCount = 0;
+  bool _hasMore = false;
+  bool _loadingMore = false;
 
   final _itemsController = StreamController<List<ClipboardItem>>.broadcast();
   Stream<List<ClipboardItem>> get itemsStream => _itemsController.stream;
 
   List<ClipboardItem> get items => List.unmodifiable(_items);
+  String get searchQuery => _searchQuery;
+  int get totalCount => _totalCount;
+  bool get hasMore => _hasMore;
+  bool get isLoadingMore => _loadingMore;
 
   Stream<SyncConnectionState> get connectionState =>
       _syncService.connectionState;
@@ -83,6 +93,7 @@ class ClipboardManager {
     if (_disposed) return;
     if (localItems.isNotEmpty && !_suspended) {
       _items = localItems.map(ClipboardReader.diskMetadata).toList();
+      _totalCount = _items.length;
       if (!_disposed) _itemsController.add(_items);
     }
 
@@ -167,22 +178,75 @@ class ClipboardManager {
     final generation = _generation;
     final request = ++_syncRequest;
     bool active() => _active(generation) && request == _syncRequest;
+    final query = _searchQuery;
     final beforeIds = _items.map((i) => i.id).toSet();
-    final snapshot = await _apiClient.getHistory(limit: 50, metadataOnly: true);
-    if (!active()) return;
-    final decrypted = await _reader.history(snapshot, active: active);
-    if (!active()) return;
-    final additions = _items.where(
-      (i) => !beforeIds.contains(i.id) && !decrypted.any((d) => d.id == i.id),
-    );
-    decrypted.insertAll(0, additions);
-    await platform.replaceAllCached(
-      snapshot.map(ClipboardReader.diskMetadata).toList(),
+    final page = await _apiClient.getHistoryPage(
+      limit: defaultPageSize,
+      offset: 0,
+      query: query.isEmpty ? null : query,
+      metadataOnly: true,
     );
     if (!active()) return;
+    final decrypted = await _reader.history(page.items, active: active);
+    if (!active()) return;
+    if (query.isEmpty) {
+      final additions = _items.where(
+        (i) => !beforeIds.contains(i.id) && !decrypted.any((d) => d.id == i.id),
+      );
+      decrypted.insertAll(0, additions);
+      await platform.replaceAllCached(
+        page.items.map(ClipboardReader.diskMetadata).toList(),
+      );
+      if (!active()) return;
+      await platform.setLastSyncTime(DateTime.now().toUtc().toIso8601String());
+    }
     _items = decrypted;
-    await platform.setLastSyncTime(DateTime.now().toUtc().toIso8601String());
+    _totalCount = page.total > _items.length ? page.total : _items.length;
+    _hasMore = page.items.isNotEmpty && page.hasMore;
     if (active()) _itemsController.add(_items);
+  }
+
+  Future<void> search(String query) async {
+    final trimmed = query.trim();
+    _searchQuery = trimmed;
+    await syncWithServer();
+  }
+
+  Future<void> loadMore() async {
+    if (_disposed || _suspended || _loadingMore || !_hasMore) return;
+    final generation = _generation;
+    final request = _syncRequest;
+    final query = _searchQuery;
+    bool active() => _active(generation) && request == _syncRequest;
+    _loadingMore = true;
+    try {
+      final page = await _apiClient.getHistoryPage(
+        limit: defaultPageSize,
+        offset: _items.length,
+        query: query.isEmpty ? null : query,
+        metadataOnly: true,
+      );
+      if (!active()) return;
+      final decrypted = await _reader.history(
+        page.items,
+        active: active,
+        prunePreviews: false,
+      );
+      if (!active()) return;
+      final existingIds = _items.map((i) => i.id).toSet();
+      final merged = List<ClipboardItem>.from(_items);
+      for (final item in decrypted) {
+        if (existingIds.add(item.id)) {
+          merged.add(item);
+        }
+      }
+      _items = merged;
+      _totalCount = page.total > _items.length ? page.total : _items.length;
+      _hasMore = page.items.isNotEmpty && page.hasMore;
+      if (active()) _itemsController.add(_items);
+    } finally {
+      _loadingMore = false;
+    }
   }
 
   Future<void> addTextItem(String content) async {
@@ -213,11 +277,14 @@ class ClipboardManager {
     if (!_active(generation)) return;
     final localItem = serverItem.copyWith(content: content, encrypted: false);
 
-    _items.insert(0, ClipboardReader.preview(localItem));
-    if (_items.length > config.maxHistoryCount) {
-      _items = _items.sublist(0, config.maxHistoryCount);
+    if (_searchQuery.isEmpty) {
+      if (!_items.any((i) => i.id == localItem.id)) {
+        _items.insert(0, ClipboardReader.preview(localItem));
+        _totalCount = _totalCount + 1;
+        if (_totalCount < _items.length) _totalCount = _items.length;
+      }
+      if (!_disposed) _itemsController.add(_items);
     }
-    if (!_disposed) _itemsController.add(_items);
 
     await platform.upsertItems([ClipboardReader.diskMetadata(serverItem)]);
 
@@ -250,11 +317,14 @@ class ClipboardManager {
       encrypted: false,
     );
 
-    _items.insert(0, ClipboardReader.preview(localItem));
-    if (_items.length > config.maxHistoryCount) {
-      _items = _items.sublist(0, config.maxHistoryCount);
+    if (_searchQuery.isEmpty) {
+      if (!_items.any((i) => i.id == localItem.id)) {
+        _items.insert(0, ClipboardReader.preview(localItem));
+        _totalCount = _totalCount + 1;
+        if (_totalCount < _items.length) _totalCount = _items.length;
+      }
+      if (!_disposed) _itemsController.add(_items);
     }
-    if (!_disposed) _itemsController.add(_items);
     await platform.upsertItems([ClipboardReader.diskMetadata(serverItem)]);
     _syncService.broadcastClipboardItem(serverItem);
   }
@@ -263,7 +333,12 @@ class ClipboardManager {
     if (_disposed) return;
     await _apiClient.deleteItem(id);
     if (_disposed) return;
+    final before = _items.length;
     _items.removeWhere((item) => item.id == id);
+    if (_items.length < before && _totalCount > 0) {
+      _totalCount -= 1;
+    }
+    if (_totalCount < _items.length) _totalCount = _items.length;
     if (!_disposed) _itemsController.add(_items);
     await platform.deleteCachedItem(id);
   }
@@ -273,6 +348,8 @@ class ClipboardManager {
     await _apiClient.clearHistory();
     if (_disposed) return;
     _items.clear();
+    _totalCount = 0;
+    _hasMore = false;
     if (!_disposed) _itemsController.add(_items);
     await platform.clearAllCached();
   }
@@ -331,11 +408,12 @@ class ClipboardManager {
     final item = _reader.decrypt(rawItem);
     if (_disposed || _suspended) return;
 
-    _items.insert(0, ClipboardReader.preview(item));
-    if (_items.length > config.maxHistoryCount) {
-      _items = _items.sublist(0, config.maxHistoryCount);
+    if (_searchQuery.isEmpty) {
+      _items.insert(0, ClipboardReader.preview(item));
+      _totalCount = _totalCount + 1;
+      if (_totalCount < _items.length) _totalCount = _items.length;
+      if (!_disposed) _itemsController.add(_items);
     }
-    if (!_disposed) _itemsController.add(_items);
     await platform.upsertItems([ClipboardReader.diskMetadata(rawItem)]);
 
     if (autoCopyRemote &&

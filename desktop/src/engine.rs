@@ -33,6 +33,10 @@ struct Runtime {
     delay: u64,
     last_hash: String,
     history: Vec<Value>,
+    history_labels: Vec<(String, String)>,
+    history_query: String,
+    history_has_more: bool,
+    history_total: usize,
     history_visible: bool,
     renew_after: Instant,
     socket_renewed: bool,
@@ -99,7 +103,7 @@ impl Runtime {
             self.state.last_id = item["id"].as_str().unwrap_or("").into();
             self.state.acknowledge()?;
             if self.history_visible {
-                crate::events::send(5, String::new());
+                crate::events::send(5, "auto".into());
             }
         }
         Ok(())
@@ -257,7 +261,13 @@ impl Runtime {
                     p::status("离线 · 自动重连");
                 }
             }
-            5 => self.load_history()?,
+            5 => {
+                if data == "auto" {
+                    self.auto_refresh_history()?;
+                } else {
+                    self.load_history(true)?;
+                }
+            }
             6 => {
                 if let Some(item) = content::selected(&self.history, &data) {
                     let path = format!("/clipboard/item/{}", item["id"].as_str().unwrap_or(""));
@@ -275,7 +285,7 @@ impl Runtime {
                 }
             }
             8 => self.sign_out()?,
-            9 => self.history.clear(),
+            9 => self.clear_history(),
             10 => self.reconnect(),
             11 => {
                 if self.state.token.is_empty() {
@@ -297,6 +307,8 @@ impl Runtime {
             15 => self.reload()?,
             16 => self.flush_command_reports()?,
             17 => self.set_remote_exec(data == "1")?,
+            18 => self.search_history(&data)?,
+            19 => self.load_more_history()?,
             _ => {}
         }
         Ok(())
@@ -314,6 +326,10 @@ pub fn run() {
         delay: 1,
         last_hash: String::new(),
         history: vec![],
+        history_labels: vec![],
+        history_query: String::new(),
+        history_has_more: false,
+        history_total: 0,
         history_visible: false,
         renew_after: Instant::now(),
         socket_renewed: false,

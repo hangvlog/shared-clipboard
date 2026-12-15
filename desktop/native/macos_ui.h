@@ -1,5 +1,5 @@
 #import <AppKit/AppKit.h>
-@interface ClipboardWindow : NSWindowController<NSWindowDelegate,NSTableViewDataSource,NSTableViewDelegate,NSTextViewDelegate>
+@interface ClipboardWindow : NSWindowController<NSWindowDelegate,NSTableViewDataSource,NSTableViewDelegate,NSTextViewDelegate,NSSearchFieldDelegate>
 @property BOOL loggedIn;
 -(void)open;
 /// Close the window and keep running in the menu bar only (no Dock icon).
@@ -9,6 +9,6 @@
 -(void)status:(NSString*)text;
 -(void)beginHistory;
 -(void)addId:(NSString*)identifier label:(NSString*)label;
--(void)endHistory;
+-(void)endHistoryWithTotal:(NSInteger)total hasMore:(BOOL)hasMore;
 -(void)detailId:(NSString*)identifier text:(NSString*)text image:(NSData*)image success:(BOOL)success;
 @end

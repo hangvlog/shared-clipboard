@@ -9,9 +9,9 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import Column, String, Text, DateTime, Integer, Boolean, ForeignKey
+from sqlalchemy import Column, String, Text, DateTime, Integer, Boolean, ForeignKey, or_
 from sqlalchemy.orm import Session
 
 from src.database import db_manager, Base, User
@@ -20,10 +20,6 @@ from src.auth import get_current_user_required
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/clipboard", tags=["clipboard"])
 
-
-# ============================================
-# 数据模型
-# ============================================
 
 class ClipboardItem(Base):
     """剪贴板记录表"""
@@ -42,19 +38,15 @@ class ClipboardItem(Base):
     content_hash = Column(String(64), nullable=True)  # 明文内容哈希（用于加密场景去重）
 
 
-# ============================================
-# 请求/响应模型
-# ============================================
-
 class AddClipboardRequest(BaseModel):
     content: str
     content_type: str = "text"
     device_id: str
     device_name: str = ""
-    preview: Optional[str] = None  # 图片缩略图 base64
-    image_url: Optional[str] = None  # COS 图片 URL
-    encrypted: bool = False  # 内容是否已加密
-    content_hash: Optional[str] = None  # 明文内容哈希（加密时用于去重）
+    preview: Optional[str] = None
+    image_url: Optional[str] = None
+    encrypted: bool = False
+    content_hash: Optional[str] = None
 
 
 class ClipboardItemResponse(BaseModel):
@@ -72,18 +64,34 @@ class ClipboardItemResponse(BaseModel):
         from_attributes = True
 
 
-# ============================================
-# API 端点
-# ============================================
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _preview_content(content: str, keyword: str) -> str:
+    if len(content) <= 240:
+        return content
+    if keyword:
+        pos = content.lower().find(keyword.lower())
+        if pos >= 200:
+            start = max(0, pos - 40)
+            prefix = "…" if start > 0 else ""
+            return prefix + content[start : start + 220]
+    return content[:240]
+
 
 @router.get("/history")
 async def get_clipboard_history(
-    limit: int = 200,
-    days: Optional[int] = None,
+    limit: int = Query(200, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    q: Optional[str] = Query(None, max_length=200),
+    days: Optional[int] = Query(None, ge=1, le=3650),
+    metadata_only: bool = False,
     current_user = Depends(get_current_user_required)
 ):
-    """获取剪贴板历史记录"""
+    """获取剪贴板历史记录（支持关键词搜索与分页）"""
     try:
+        keyword = (q or "").strip()
         with db_manager.session_scope() as db:
             query = db.query(ClipboardItem).filter(
                 ClipboardItem.user_id == current_user.id
@@ -93,26 +101,45 @@ async def get_clipboard_history(
                 since = datetime.utcnow() - timedelta(days=days)
                 query = query.filter(ClipboardItem.created_at >= since)
 
+            if keyword:
+                pattern = f"%{_escape_like(keyword)}%"
+                query = query.filter(
+                    or_(ClipboardItem.encrypted.is_(False), ClipboardItem.encrypted.is_(None)),
+                    ClipboardItem.content_type != "image",
+                    ClipboardItem.content.ilike(pattern, escape="\\"),
+                )
+
+            total = query.count()
             items = query.order_by(
-                ClipboardItem.created_at.desc()
-            ).limit(limit).all()
+                ClipboardItem.created_at.desc(),
+                ClipboardItem.id.desc(),
+            ).offset(offset).limit(limit).all()
 
             return {
                 "code": 1,
                 "data": [
                     {
                         "id": item.id,
-                        "content": item.content,
+                        "metadataOnly": metadata_only,
+                        "content": (
+                            ''
+                            if item.encrypted or item.content_type == 'image'
+                            else _preview_content(item.content, keyword)
+                        ) if metadata_only else item.content,
                         "contentType": item.content_type,
                         "deviceId": item.device_id,
                         "deviceName": item.device_name,
                         "createdAt": item.created_at.isoformat() if item.created_at else "",
-                        "preview": item.preview,
-                        "imageUrl": item.image_url,
+                        "preview": None if metadata_only else item.preview,
+                        "imageUrl": None if metadata_only else item.image_url,
                         "encrypted": item.encrypted or False,
                     }
                     for item in items
-                ]
+                ],
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "hasMore": (offset + len(items)) < total,
             }
     except Exception as e:
         logger.error(f"获取剪贴板历史失败: {e}")
@@ -126,13 +153,15 @@ async def add_clipboard_item(
 ):
     """添加剪贴板记录"""
     try:
-        # 限制内容长度
-        if len(request.content) > 100000:  # 100KB
-            raise HTTPException(status_code=400, detail="内容过长，最大支持 100KB")
+        content_limit = 4 * 1024 * 1024 if request.content_type == 'image' else 512 * 1024
+        if len(request.content.encode('utf-8')) > content_limit:
+            raise HTTPException(status_code=400, detail="内容超过同步大小上限")
+        if len((request.image_url or '').encode('utf-8')) > 4 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="图片超过同步大小上限")
+        if len((request.preview or '').encode('utf-8')) > 256 * 1024:
+            raise HTTPException(status_code=400, detail="预览超过同步大小上限")
 
         with db_manager.session_scope() as db:
-            # 检查是否与最近一条重复
-            # 加密内容用 content_hash 比较（同一明文加密后密文不同）
             latest = db.query(ClipboardItem).filter(
                 ClipboardItem.user_id == current_user.id
             ).order_by(
@@ -140,8 +169,10 @@ async def add_clipboard_item(
             ).first()
 
             is_duplicate = False
-            if latest:
-                if request.encrypted and request.content_hash:
+            if latest and latest.content_type == request.content_type and bool(latest.encrypted) == request.encrypted:
+                if request.content_type == 'rich':
+                    is_duplicate = latest.content == request.content and latest.image_url == request.image_url
+                elif request.encrypted and request.content_hash:
                     is_duplicate = latest.content_hash == request.content_hash
                 else:
                     is_duplicate = latest.content == request.content
@@ -163,7 +194,6 @@ async def add_clipboard_item(
                     }
                 }
 
-            # 创建新记录
             item = ClipboardItem(
                 user_id=current_user.id,
                 content=request.content,
@@ -177,16 +207,6 @@ async def add_clipboard_item(
             )
             db.add(item)
             db.flush()
-
-            # 清理旧记录，只保留最近 50 条
-            old_items = db.query(ClipboardItem).filter(
-                ClipboardItem.user_id == current_user.id
-            ).order_by(
-                ClipboardItem.created_at.desc()
-            ).offset(200).all()
-
-            for old_item in old_items:
-                db.delete(old_item)
 
             return {
                 "code": 1,
@@ -304,3 +324,18 @@ async def clear_clipboard_history(
     except Exception as e:
         logger.error(f"清空剪贴板历史失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/item/{item_id}")
+async def get_clipboard_item(item_id: str, current_user=Depends(get_current_user_required)):
+    """Fetch one owned item on demand; desktop history does not preload images."""
+    with db_manager.session_scope() as db:
+        item = db.query(ClipboardItem).filter_by(id=item_id, user_id=current_user.id).first()
+        if not item:
+            raise HTTPException(status_code=404, detail="记录不存在")
+        return {"code": 1, "data": {
+            "id": item.id, "content": item.content, "contentType": item.content_type,
+            "deviceId": item.device_id, "deviceName": item.device_name,
+            "createdAt": item.created_at.isoformat(), "preview": item.preview,
+            "imageUrl": item.image_url, "encrypted": bool(item.encrypted),
+        }}

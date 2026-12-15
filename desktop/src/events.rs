@@ -32,7 +32,21 @@ pub fn send(kind: i32, data: String) {
             }
             return;
         }
-    } else if (kind == 5 || kind == 16) && inbox.rows.iter().any(|(k, _)| *k == kind) {
+    } else if kind == 5 {
+        if let Some((_, existing)) = inbox.rows.iter_mut().find(|(k, _)| *k == 5) {
+            if data != "auto" && existing == "auto" {
+                inbox.bytes = inbox.bytes - existing.len() + data.len();
+                *existing = data;
+            }
+            return;
+        }
+    } else if kind == 18 {
+        if let Some((_, existing)) = inbox.rows.iter_mut().find(|(k, _)| *k == 18) {
+            inbox.bytes = inbox.bytes - existing.len() + data.len();
+            *existing = data;
+            return;
+        }
+    } else if (kind == 16 || kind == 19) && inbox.rows.iter().any(|(k, _)| *k == kind) {
         return;
     }
     if data.len() > 8_000_000 || inbox.bytes + data.len() > 8_000_000 || inbox.rows.len() >= 32 {

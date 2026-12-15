@@ -76,6 +76,7 @@ class ClipboardStore extends ChangeNotifier with WidgetsBindingObserver {
 
   List<ClipboardItem> _items = [];
   bool _isLoading = false;
+  bool _isLoadingMore = false;
   bool _isConnected = false;
   bool _isInitialized = false;
 
@@ -84,8 +85,12 @@ class ClipboardStore extends ChangeNotifier with WidgetsBindingObserver {
 
   List<ClipboardItem> get items => _items;
   bool get isLoading => _isLoading;
+  bool get isLoadingMore => _isLoadingMore;
   bool get isConnected => _isConnected;
   bool get isInitialized => _isInitialized;
+  String get searchQuery => _manager?.searchQuery ?? '';
+  int get totalCount => _manager?.totalCount ?? _items.length;
+  bool get hasMore => _manager?.hasMore ?? false;
 
   /// 当 AuthStore 变化时调用
   void updateAuth(AuthStore authStore) {
@@ -329,6 +334,42 @@ class ClipboardStore extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// 搜索剪贴板历史
+  Future<void> search(String query) async {
+    if (_manager == null) return;
+    _isLoading = true;
+    notifyListeners();
+    try {
+      await _auth?.ensureFresh();
+      await _manager?.search(query);
+    } catch (e) {
+      if (e is! AuthExpiredException) {
+        unawaited(_diagnostics.report(MobileEvent.historyFailed));
+      }
+    } finally {
+      _isLoading = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// 加载下一页历史记录
+  Future<void> loadMore() async {
+    if (_manager == null || _isLoadingMore || !hasMore) return;
+    _isLoadingMore = true;
+    notifyListeners();
+    try {
+      await _auth?.ensureFresh();
+      await _manager?.loadMore();
+    } catch (e) {
+      if (e is! AuthExpiredException) {
+        unawaited(_diagnostics.report(MobileEvent.historyFailed));
+      }
+    } finally {
+      _isLoadingMore = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   /// 手动添加文本
   Future<void> addText(String text) async {
     await _manager?.addTextItem(text);
@@ -369,6 +410,7 @@ class ClipboardStore extends ChangeNotifier with WidgetsBindingObserver {
     }
     _platform = null;
     _isLoading = false;
+    _isLoadingMore = false;
     _items = [];
     _isConnected = false;
     _isInitialized = false;

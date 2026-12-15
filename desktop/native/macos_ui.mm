@@ -20,12 +20,19 @@
 @property NSImageView *image;
 @property NSTextField *statusLabel;
 @property NSTextField *countLabel;
+@property NSSearchField *searchField;
+@property NSButton *loadMoreButton;
 @property NSButton *selectionButton;
 @property NSButton *duplicateButton;
 @property NSMutableArray<NSString*> *ids;
 @property NSMutableArray<NSString*> *labels;
 @property NSString *selectedId;
 @property NSString *displayedId;
+@property NSString *lastQuery;
+@property NSInteger totalCount;
+@property BOOL hasMore;
+@property BOOL loadingMore;
+@property BOOL resettingSearch;
 @property BOOL detailLoaded;
 @property BOOL loading;
 @property NSString *connectionState;
@@ -44,7 +51,7 @@ static NSView *card(NSView *child){
 -(instancetype)init {
  NSWindow *window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,960,650) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable|NSWindowStyleMaskFullSizeContentView backing:NSBackingStoreBuffered defer:NO];
  self=[super initWithWindow:window];if(!self)return nil;
- self.ids=[NSMutableArray new];self.labels=[NSMutableArray new];window.title=@"共享剪贴板";window.titlebarAppearsTransparent=YES;window.titleVisibility=NSWindowTitleHidden;window.minSize=NSMakeSize(780,540);window.delegate=self;window.releasedWhenClosed=NO;[window center];
+ self.ids=[NSMutableArray new];self.labels=[NSMutableArray new];self.lastQuery=@"";window.title=@"共享剪贴板";window.titlebarAppearsTransparent=YES;window.titleVisibility=NSWindowTitleHidden;window.minSize=NSMakeSize(780,540);window.delegate=self;window.releasedWhenClosed=NO;[window center];
  NSVisualEffectView *glass=[NSVisualEffectView new];glass.material=NSVisualEffectMaterialUnderWindowBackground;glass.blendingMode=NSVisualEffectBlendingModeBehindWindow;glass.state=NSVisualEffectStateActive;window.contentView=glass;
  NSTextField *title=label(@"共享剪贴板",25,NSFontWeightSemibold);
  self.statusLabel=label(@"正在连接",12,NSFontWeightRegular);self.statusLabel.textColor=NSColor.secondaryLabelColor;
@@ -58,7 +65,10 @@ static NSView *card(NSView *child){
  if([self.table respondsToSelector:@selector(setStyle:)])self.table.style=NSTableViewStyleSourceList;
  NSScrollView *history=[NSScrollView new];history.documentView=self.table;history.hasVerticalScroller=YES;history.drawsBackground=NO;
  self.countLabel=label(@"最近记录 · 0",13,NSFontWeightSemibold);
- NSStackView *historyStack=stack(@[self.countLabel,history],NSUserInterfaceLayoutOrientationVertical,14);[history.widthAnchor constraintEqualToAnchor:historyStack.widthAnchor].active=YES;
+ self.searchField=[NSSearchField new];self.searchField.placeholderString=@"搜索历史内容…";self.searchField.delegate=self;self.searchField.sendsWholeSearchString=NO;self.searchField.sendsSearchStringImmediately=NO;self.searchField.target=self;self.searchField.action=@selector(submitSearch:);
+ self.loadMoreButton=[self button:@"加载更多" action:@selector(loadMore)];self.loadMoreButton.hidden=YES;
+ NSStackView *historyStack=stack(@[self.countLabel,self.searchField,history,self.loadMoreButton],NSUserInterfaceLayoutOrientationVertical,10);
+ for(NSView *v in @[self.searchField,history,self.loadMoreButton])[v.widthAnchor constraintEqualToAnchor:historyStack.widthAnchor].active=YES;
  NSView *historyCard=card(historyStack);[historyCard.widthAnchor constraintEqualToConstant:310].active=YES;
  self.text=[SelectableTextView new];self.text.editable=NO;self.text.selectable=YES;self.text.richText=NO;self.text.drawsBackground=NO;self.text.delegate=self;self.text.font=[NSFont systemFontOfSize:15];self.text.textColor=NSColor.labelColor;self.text.textContainerInset=NSMakeSize(6,10);self.text.autoresizingMask=NSViewWidthSizable;self.text.minSize=NSMakeSize(0,0);self.text.maxSize=NSMakeSize(CGFLOAT_MAX,CGFLOAT_MAX);self.text.textContainer.widthTracksTextView=YES;self.text.verticallyResizable=YES;self.text.horizontallyResizable=NO;self.text.string=@"选择左侧记录，查看完整内容。";
  NSScrollView *content=[NSScrollView new];content.hasVerticalScroller=YES;content.drawsBackground=NO;content.documentView=self.text;
@@ -79,10 +89,32 @@ static NSView *card(NSView *child){
  return self;
 }
 -(NSButton*)button:(NSString*)title action:(SEL)action {NSButton *b=[NSButton buttonWithTitle:title target:self action:action];b.bezelStyle=NSBezelStyleRounded;return b;}
+-(NSString*)currentQuery{return [self.searchField.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]?:@"";}
 -(void)account{[NSApp.delegate performSelector:@selector(login)];}
 -(void)unlock{[NSApp.delegate performSelector:@selector(unlock)];}
 -(void)sync{if(self.loggedIn)sc_event(2,"");else [self account];}
 -(void)refresh{if(self.loggedIn){[self invalidateDetail];self.statusLabel.stringValue=@"正在读取历史记录…";sc_event(5,"");}else [self status:@"请先登录，同一账号的记录会显示在这里"];}
+-(void)dispatchSearchForce:(BOOL)force{
+ if(!self.loggedIn)return;
+ NSString *query=[self currentQuery];
+ if(!force&&[query isEqualToString:self.lastQuery])return;
+ self.lastQuery=query;
+ self.statusLabel.stringValue=query.length?@"正在搜索历史记录…":@"正在读取历史记录…";
+ sc_event(18,query.UTF8String);
+}
+-(void)performDebouncedSearch{[self dispatchSearchForce:NO];}
+-(void)submitSearch:(id)sender{[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(performDebouncedSearch) object:nil];[self dispatchSearchForce:YES];}
+-(void)controlTextDidChange:(NSNotification*)note{
+ if(note.object!=self.searchField||self.resettingSearch)return;
+ [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(performDebouncedSearch) object:nil];
+ [self performSelector:@selector(performDebouncedSearch) withObject:nil afterDelay:0.25];
+}
+-(void)loadMore{
+ if(!self.loggedIn||!self.hasMore||self.loadingMore)return;
+ self.loadingMore=YES;self.loadMoreButton.enabled=NO;self.loadMoreButton.title=@"正在加载…";
+ self.statusLabel.stringValue=@"正在加载更多记录…";
+ sc_event(19,"");
+}
 -(void)copySelection{if(self.text.selectedRange.length){[self.text copy:nil];self.statusLabel.stringValue=@"已复制选中内容";}}
 -(void)duplicate{NSInteger i=self.table.selectedRow;if(self.duplicateButton.enabled&&i>=0&&i<(NSInteger)self.ids.count)sc_event(6,self.ids[i].UTF8String);}
 -(void)invalidateDetail{self.displayedId=@"";self.detailLoaded=NO;self.selectionButton.hidden=YES;}
@@ -92,17 +124,29 @@ static NSView *card(NSView *child){
 -(void)status:(NSString*)value{self.connectionState=value;self.statusLabel.stringValue=value;}
 -(void)beginHistory{NSInteger i=self.table.selectedRow;self.selectedId=i>=0&&i<(NSInteger)self.ids.count?self.ids[i]:@"";self.loading=YES;[self.ids removeAllObjects];[self.labels removeAllObjects];if(!self.detailLoaded||!self.displayedId.length)self.duplicateButton.enabled=NO;}
 -(void)addId:(NSString*)identifier label:(NSString*)value{if(self.window.visible){[self.ids addObject:identifier];[self.labels addObject:value];}}
--(void)endHistory{
+-(void)endHistoryWithTotal:(NSInteger)total hasMore:(BOOL)hasMore{
  self.statusLabel.stringValue=self.connectionState?:@"历史已更新";
- self.loading=NO;[self.table reloadData];self.countLabel.stringValue=[NSString stringWithFormat:@"最近记录 · %lu",(unsigned long)self.ids.count];
- if(!self.ids.count){[self invalidateDetail];self.duplicateButton.enabled=NO;self.text.string=@"暂无记录。登录同一账号后，在任一设备复制内容。";self.image.image=nil;self.image.hidden=YES;return;}
+ self.totalCount=total>(NSInteger)self.ids.count?total:(NSInteger)self.ids.count;
+ self.hasMore=hasMore;self.loadingMore=NO;
+ self.loadMoreButton.title=@"加载更多";self.loadMoreButton.enabled=YES;self.loadMoreButton.hidden=!hasMore;
+ self.loading=NO;[self.table reloadData];
+ NSString *prefix=[self currentQuery].length?@"搜索结果":@"最近记录";
+ self.countLabel.stringValue=self.totalCount>(NSInteger)self.ids.count
+  ?[NSString stringWithFormat:@"%@ · %lu / %ld",prefix,(unsigned long)self.ids.count,(long)self.totalCount]
+  :[NSString stringWithFormat:@"%@ · %lu",prefix,(unsigned long)self.ids.count];
+ if(!self.ids.count){[self invalidateDetail];self.duplicateButton.enabled=NO;self.text.string=[self currentQuery].length?@"未找到匹配的剪贴板记录。":@"暂无记录。登录同一账号后，在任一设备复制内容。";self.image.image=nil;self.image.hidden=YES;return;}
  NSUInteger row=[self.ids indexOfObject:self.selectedId];if(row==NSNotFound)row=0;
  BOOL keepDisplayed=self.detailLoaded&&self.displayedId.length&&[self.ids[row] isEqualToString:self.displayedId];
  self.loading=YES;[self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];self.loading=NO;
  if(keepDisplayed){self.duplicateButton.enabled=YES;return;}
  [self tableViewSelectionDidChange:[NSNotification notificationWithName:NSTableViewSelectionDidChangeNotification object:self.table]];
 }
--(void)clear{self.loading=YES;[self.ids removeAllObjects];[self.labels removeAllObjects];[self.table reloadData];self.loading=NO;self.selectedId=@"";[self invalidateDetail];self.duplicateButton.enabled=NO;self.text.string=@"选择左侧记录，查看完整内容。";self.image.image=nil;self.image.hidden=YES;self.countLabel.stringValue=@"最近记录 · 0";}
+-(void)clear{
+ [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(performDebouncedSearch) object:nil];
+ self.resettingSearch=YES;self.searchField.stringValue=@"";self.lastQuery=@"";self.resettingSearch=NO;
+ self.hasMore=NO;self.loadingMore=NO;self.totalCount=0;self.loadMoreButton.hidden=YES;self.loadMoreButton.title=@"加载更多";self.loadMoreButton.enabled=YES;
+ self.loading=YES;[self.ids removeAllObjects];[self.labels removeAllObjects];[self.table reloadData];self.loading=NO;self.selectedId=@"";[self invalidateDetail];self.duplicateButton.enabled=NO;self.text.string=@"选择左侧记录，查看完整内容。";self.image.image=nil;self.image.hidden=YES;self.countLabel.stringValue=@"最近记录 · 0";
+}
 -(NSInteger)numberOfRowsInTableView:(NSTableView*)table{return self.labels.count;}
 -(NSView*)tableView:(NSTableView*)table viewForTableColumn:(NSTableColumn*)column row:(NSInteger)row{
  NSString *value=self.labels[row];NSRange split=[value rangeOfString:@"  "];NSString *device=split.location==NSNotFound?@"剪贴板":[value substringToIndex:split.location];NSString *preview=split.location==NSNotFound?value:[value substringFromIndex:split.location+2];

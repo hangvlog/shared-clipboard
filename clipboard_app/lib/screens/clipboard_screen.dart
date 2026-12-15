@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:clipboard_core/clipboard_core.dart';
@@ -5,18 +6,52 @@ import '../stores/clipboard_store.dart';
 import '../stores/auth_store.dart';
 import '../widgets/clipboard_item_tile.dart';
 import '../widgets/clipboard_detail.dart';
-import 'dart:io';
+import '../widgets/clipboard_search_bar.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/update_card.dart';
 
 /// 剪贴板主页面
-class ClipboardScreen extends StatelessWidget {
+class ClipboardScreen extends StatefulWidget {
   const ClipboardScreen({super.key});
+
+  @override
+  State<ClipboardScreen> createState() => _ClipboardScreenState();
+}
+
+class _ClipboardScreenState extends State<ClipboardScreen> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_handleScroll);
+  }
+
+  void _handleScroll() {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 240) {
+      final store = context.read<ClipboardStore>();
+      if (store.hasMore && !store.isLoadingMore && !store.isLoading) {
+        store.loadMore();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollController.removeListener(_handleScroll);
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final store = context.watch<ClipboardStore>();
     final authStore = context.read<AuthStore>();
+    final countText = store.totalCount > store.items.length
+        ? '${store.items.length} / ${store.totalCount} 条'
+        : '${store.items.length} 条记录';
 
     return GlassBackground(
       child: Scaffold(
@@ -27,7 +62,6 @@ class ClipboardScreen extends StatelessWidget {
           ),
           centerTitle: false,
           actions: [
-            // 连接状态指示器
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: Icon(
@@ -36,13 +70,11 @@ class ClipboardScreen extends StatelessWidget {
                 color: store.isConnected ? Colors.green : Colors.grey,
               ),
             ),
-            // 刷新
             IconButton(
               icon: const Icon(Icons.refresh),
               onPressed: store.isLoading ? null : () => store.refresh(),
               tooltip: '刷新',
             ),
-            // 更多菜单
             PopupMenuButton<String>(
               onSelected: (value) async {
                 switch (value) {
@@ -104,7 +136,7 @@ class ClipboardScreen extends StatelessWidget {
             child: Column(
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
                   child: GlassSurface(
                     blur: true,
                     child: Column(
@@ -125,12 +157,12 @@ class ClipboardScreen extends StatelessWidget {
                               ),
                             ),
                             Text(
-                              '${store.items.length} 条记录',
+                              countText,
                               style: Theme.of(context).textTheme.labelMedium,
                             ),
                           ],
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
                         Text(
                           Platform.isAndroid
                               ? '在其他应用复制后，回到这里即可同步。'
@@ -145,6 +177,10 @@ class ClipboardScreen extends StatelessWidget {
                       ],
                     ),
                   ),
+                ),
+                ClipboardSearchBar(
+                  initialQuery: store.searchQuery,
+                  onSearch: (q) => store.search(q),
                 ),
                 const UpdateCard(),
                 if (store.syncNotice != null) Text(store.syncNotice!),
@@ -161,7 +197,6 @@ class ClipboardScreen extends StatelessWidget {
             ),
           ),
         ),
-        // 悬浮按钮：同步当前剪贴板
         floatingActionButton: FloatingActionButton.extended(
           onPressed: () => _syncClipboard(context, store),
           icon: const Icon(Icons.content_paste_go),
@@ -178,40 +213,54 @@ class ClipboardScreen extends StatelessWidget {
     }
 
     if (store.items.isEmpty) {
+      final searching = store.searchQuery.isNotEmpty;
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              Icons.content_paste_off,
+              searching ? Icons.search_off_rounded : Icons.content_paste_off,
               size: 64,
               color: Theme.of(context).colorScheme.outline,
             ),
             const SizedBox(height: 16),
             Text(
-              '还没有剪贴板记录',
+              searching ? '没有找到匹配的记录' : '还没有剪贴板记录',
               style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
             const SizedBox(height: 8),
-            Text(
-              '复制一段文字，开始在设备间共享',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: Theme.of(context).colorScheme.outline,
+            if (searching)
+              TextButton(
+                onPressed: () => store.search(''),
+                child: const Text('清除搜索'),
+              )
+            else
+              Text(
+                '复制一段文字，开始在设备间共享',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.outline,
+                ),
               ),
-            ),
           ],
         ),
       );
     }
 
+    final showFooter =
+        store.hasMore || store.isLoadingMore || store.items.length > 50;
+
     return RefreshIndicator(
       onRefresh: () => store.refresh(),
       child: ListView.builder(
-        padding: const EdgeInsets.only(bottom: 110), // FAB 空间
-        itemCount: store.items.length,
+        controller: _scrollController,
+        padding: const EdgeInsets.only(bottom: 110),
+        itemCount: store.items.length + (showFooter ? 1 : 0),
         itemBuilder: (context, index) {
+          if (index >= store.items.length) {
+            return _buildFooter(context, store);
+          }
           final item = store.items[index];
           return ClipboardItemTile(
             item: item,
@@ -224,6 +273,43 @@ class ClipboardScreen extends StatelessWidget {
             onDelete: () => _confirmDelete(context, store, item),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildFooter(BuildContext context, ClipboardStore store) {
+    if (store.isLoadingMore) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 20),
+        child: Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(strokeWidth: 2.5),
+          ),
+        ),
+      );
+    }
+    if (store.hasMore) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+        child: Center(
+          child: OutlinedButton(
+            onPressed: () => store.loadMore(),
+            child: Text('加载更多（已显示 ${store.items.length} / ${store.totalCount}）'),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Center(
+        child: Text(
+          '已显示全部 ${store.items.length} 条记录',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: Theme.of(context).colorScheme.outline,
+          ),
+        ),
       ),
     );
   }
