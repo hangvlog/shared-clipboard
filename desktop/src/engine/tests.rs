@@ -1,4 +1,7 @@
 use super::*;
+use std::sync::Mutex;
+
+static EVENT_QUEUE_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn fresh_sign_in_does_not_clobber_local_clipboard() {
@@ -8,6 +11,8 @@ fn fresh_sign_in_does_not_clobber_local_clipboard() {
 
 #[test]
 fn manual_sync_upgrades_coalesced_auto_capture_event() {
+    let _guard = EVENT_QUEUE_LOCK.lock().unwrap();
+    while crate::events::receive(Duration::from_millis(1)).is_some() {}
     crate::events::discard_clipboard();
     crate::events::send(2, String::new());
     crate::events::send(2, "manual".into());
@@ -52,6 +57,7 @@ fn parse_history_page_supports_new_envelope_and_legacy_fallback() {
 
 #[test]
 fn search_events_coalesce_to_latest_query() {
+    let _guard = EVENT_QUEUE_LOCK.lock().unwrap();
     while crate::events::receive(Duration::from_millis(1)).is_some() {}
     crate::events::send(18, "hel".into());
     crate::events::send(18, "hello".into());
